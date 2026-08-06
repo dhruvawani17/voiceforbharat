@@ -1,10 +1,16 @@
 #!/bin/bash
 
-# Start all services in background
-if command -v livekit-server >/dev/null 2>&1; then
-  livekit-server --dev &
-else
-  echo "Warning: livekit-server not found. Skipping local LiveKit startup and using your configured LIVEKIT_URL instead."
+# Load backend environment variables if present
+if [ -f backend/.env.local ]; then
+  export $(grep -v '^#' backend/.env.local | xargs)
+fi
+
+# Start local livekit-server only if configured for localhost/127.0.0.1
+if [[ "$LIVEKIT_URL" == *"localhost"* || "$LIVEKIT_URL" == *"127.0.0.1"* ]]; then
+  if command -v livekit-server >/dev/null 2>&1; then
+    echo "Starting local LiveKit server..."
+    livekit-server --dev &
+  fi
 fi
 
 (cd backend && uv run python src/agent.py dev) &
