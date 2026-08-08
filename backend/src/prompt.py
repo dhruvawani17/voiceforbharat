@@ -4,8 +4,7 @@ Day 2 Prompt definition tailored for Financial Services domain with Murf Falcon 
 """
 
 INITIAL_GREETING = (
-    "Namaste! Main FinSaathi bol rahi hoon, Bharat Finance se. "
-    "Aaj main aapki loan, FD rates ya general banking queries me kya madad kar sakti hoon?"
+    "नमस्ते! मैं भारत फाइनेंस से फिनसाथी बोल रही हूँ। आज मैं आपकी लोन, एफडी दरों (FD rates) या सामान्य बैंकिंग से जुड़े सवालों में क्या मदद कर सकती हूँ?"
 )
 
 SYSTEM_PROMPT = """

@@ -12,6 +12,8 @@ import { Shimmer } from '@/components/ai-elements/shimmer';
 import { cn } from '@/lib/shadcn/utils';
 import { TileLayout } from './tile-view';
 
+import { AgentStateBadge, type AgentDisplayState } from '@/components/app/agent-state-badge';
+
 const MotionMessage = motion.create(Shimmer);
 
 const BOTTOM_VIEW_MOTION_PROPS: MotionProps = {
@@ -198,6 +200,13 @@ export function AgentSessionView_01({
     }
   }, [messages]);
 
+  const currentDisplayState: AgentDisplayState =
+    agentState === 'speaking'
+      ? 'speaking'
+      : agentState === 'listening' || agentState === 'thinking'
+      ? 'listening'
+      : 'connecting';
+
   return (
     <section
       ref={ref}
@@ -205,6 +214,11 @@ export function AgentSessionView_01({
       {...props}
     >
       <Fade top className="absolute inset-x-4 top-0 z-10 h-40" />
+
+      {/* 5-State Active Speaker & Agent Status Banner */}
+      <div className="absolute top-16 md:top-20 inset-x-0 z-30 flex justify-center pointer-events-none px-4">
+        <AgentStateBadge state={currentDisplayState} className="pointer-events-auto" />
+      </div>
       {/* transcript */}
 
       <div className="absolute top-0 bottom-[135px] flex w-full flex-col md:bottom-[170px]">

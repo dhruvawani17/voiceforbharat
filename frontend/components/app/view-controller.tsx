@@ -1,11 +1,14 @@
 'use client';
 
+import React, { useState, useEffect } from 'react';
 import { useTheme } from 'next-themes';
 import { AnimatePresence, motion } from 'motion/react';
 import { useSessionContext } from '@livekit/components-react';
 import type { AppConfig } from '@/app-config';
 import { AgentSessionView_01 } from '@/components/agents-ui/blocks/agent-session-view-01';
 import { WelcomeView } from '@/components/app/welcome-view';
+import { MicPermissionModal } from '@/components/app/mic-permission-modal';
+import type { AgentDisplayState } from '@/components/app/agent-state-badge';
 
 const MotionWelcomeView = motion.create(WelcomeView);
 const MotionSessionView = motion.create(AgentSessionView_01);
@@ -36,42 +39,113 @@ export function ViewController({ appConfig }: ViewControllerProps) {
   const { isConnected, start } = useSessionContext();
   const { resolvedTheme } = useTheme();
 
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [hasEnded, setHasEnded] = useState(false);
+  const [wasConnectedOnce, setWasConnectedOnce] = useState(false);
+
+  const [micErrorModalOpen, setMicErrorModalOpen] = useState(false);
+  const [micErrorMessage, setMicErrorMessage] = useState('');
+
+  useEffect(() => {
+    if (isConnected) {
+      setIsConnecting(false);
+      setWasConnectedOnce(true);
+    } else if (wasConnectedOnce && !isConnected) {
+      setHasEnded(true);
+    }
+  }, [isConnected, wasConnectedOnce]);
+
+  const handleStartCall = async () => {
+    setHasEnded(false);
+    setIsConnecting(true);
+    try {
+      await start();
+    } catch (err: any) {
+      setIsConnecting(false);
+      if (
+        err?.name === 'NotAllowedError' ||
+        err?.name === 'PermissionDeniedError' ||
+        err?.message?.toLowerCase().includes('permission') ||
+        err?.message?.toLowerCase().includes('microphone')
+      ) {
+        setMicErrorMessage(err?.message || 'Microphone permission was denied by browser.');
+        setMicErrorModalOpen(true);
+      }
+    }
+  };
+
+  const handleMicError = (err: Error) => {
+    setIsConnecting(false);
+    setMicErrorMessage(err.message || 'Microphone access is blocked.');
+    setMicErrorModalOpen(true);
+  };
+
+  const handleRestart = () => {
+    setHasEnded(false);
+    handleStartCall();
+  };
+
+  let displayState: AgentDisplayState = 'ready';
+  if (hasEnded) {
+    displayState = 'call_ended';
+  } else if (isConnecting && !isConnected) {
+    displayState = 'connecting';
+  } else if (isConnected) {
+    displayState = 'listening';
+  }
+
   return (
-    <AnimatePresence mode="wait">
-      {/* Welcome view */}
-      {!isConnected && (
-        <MotionWelcomeView
-          key="welcome"
-          {...VIEW_MOTION_PROPS}
-          startButtonText={appConfig.startButtonText}
-          onStartCall={start}
-        />
-      )}
-      {/* Session view */}
-      {isConnected && (
-        <MotionSessionView
-          key="session-view"
-          {...VIEW_MOTION_PROPS}
-          supportsChatInput={appConfig.supportsChatInput}
-          supportsVideoInput={appConfig.supportsVideoInput}
-          supportsScreenShare={appConfig.supportsScreenShare}
-          isPreConnectBufferEnabled={appConfig.isPreConnectBufferEnabled}
-          audioVisualizerType={appConfig.audioVisualizerType}
-          audioVisualizerColor={
-            resolvedTheme === 'dark'
-              ? appConfig.audioVisualizerColorDark
-              : appConfig.audioVisualizerColor
-          }
-          audioVisualizerColorShift={appConfig.audioVisualizerColorShift}
-          audioVisualizerBarCount={appConfig.audioVisualizerBarCount}
-          audioVisualizerGridRowCount={appConfig.audioVisualizerGridRowCount}
-          audioVisualizerGridColumnCount={appConfig.audioVisualizerGridColumnCount}
-          audioVisualizerRadialBarCount={appConfig.audioVisualizerRadialBarCount}
-          audioVisualizerRadialRadius={appConfig.audioVisualizerRadialRadius}
-          audioVisualizerWaveLineWidth={appConfig.audioVisualizerWaveLineWidth}
-          className="fixed inset-0"
-        />
-      )}
-    </AnimatePresence>
+    <>
+      <AnimatePresence mode="wait">
+        {/* Welcome & Call Ended View */}
+        {!isConnected && (
+          <MotionWelcomeView
+            key="welcome"
+            {...VIEW_MOTION_PROPS}
+            startButtonText={appConfig.startButtonText}
+            onStartCall={handleStartCall}
+            displayState={displayState}
+            onMicError={handleMicError}
+          />
+        )}
+
+        {/* Active Session view */}
+        {isConnected && (
+          <MotionSessionView
+            key="session-view"
+            {...VIEW_MOTION_PROPS}
+            supportsChatInput={appConfig.supportsChatInput}
+            supportsVideoInput={appConfig.supportsVideoInput}
+            supportsScreenShare={appConfig.supportsScreenShare}
+            isPreConnectBufferEnabled={appConfig.isPreConnectBufferEnabled}
+            audioVisualizerType={appConfig.audioVisualizerType}
+            audioVisualizerColor={
+              resolvedTheme === 'dark'
+                ? appConfig.audioVisualizerColorDark
+                : appConfig.audioVisualizerColor
+            }
+            audioVisualizerColorShift={appConfig.audioVisualizerColorShift}
+            audioVisualizerBarCount={appConfig.audioVisualizerBarCount}
+            audioVisualizerGridRowCount={appConfig.audioVisualizerGridRowCount}
+            audioVisualizerGridColumnCount={appConfig.audioVisualizerGridColumnCount}
+            audioVisualizerRadialBarCount={appConfig.audioVisualizerRadialBarCount}
+            audioVisualizerRadialRadius={appConfig.audioVisualizerRadialRadius}
+            audioVisualizerWaveLineWidth={appConfig.audioVisualizerWaveLineWidth}
+            className="fixed inset-0"
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Microphone Permission Modal */}
+      <MicPermissionModal
+        isOpen={micErrorModalOpen}
+        onClose={() => setMicErrorModalOpen(false)}
+        onRetry={() => {
+          setMicErrorModalOpen(false);
+          handleStartCall();
+        }}
+        errorMessage={micErrorMessage}
+      />
+    </>
   );
 }
