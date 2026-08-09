@@ -29,5 +29,8 @@ KMS
 .cursor/chat/
 .cursor/rules/*.local.mdc
 
+# Database
+data/*.db
+
 # GitHub CLI
 .github/personal-instructions.md

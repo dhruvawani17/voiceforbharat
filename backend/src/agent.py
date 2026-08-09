@@ -1,8 +1,10 @@
+import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
-from dotenv import load_dotenv, find_dotenv
+from dotenv import find_dotenv, load_dotenv
 from livekit import rtc
 from livekit.agents import (
     Agent,
@@ -11,16 +13,18 @@ from livekit.agents import (
     JobContext,
     JobProcess,
     cli,
-    inference,
-    tokenize,
+    llm,
     room_io,
+    tokenize,
 )
-from livekit.plugins import murf, silero, google, deepgram, noise_cancellation
+from livekit.plugins import deepgram, google, murf, noise_cancellation, openai, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 try:
+    from database import delete_user_info, get_user_info, init_db, save_user_info
     from prompt import INITIAL_GREETING, SYSTEM_PROMPT
 except ImportError:
+    from src.database import delete_user_info, get_user_info, init_db, save_user_info
     from src.prompt import INITIAL_GREETING, SYSTEM_PROMPT
 
 logger = logging.getLogger("agent")
@@ -37,7 +41,61 @@ load_dotenv(find_dotenv(".env"))
 
 class Assistant(Agent):
     def __init__(self) -> None:
+        init_db()
         super().__init__(instructions=SYSTEM_PROMPT)
+
+    @llm.function_tool(
+        description="Look up a caller's saved record and past interaction facts from the database using their name or user_id."
+    )
+    async def get_caller_info(self, name_or_id: str) -> str:
+        """Look up saved user record and past interaction facts from SQLite database."""
+        logger.info(f"Looking up caller info for: '{name_or_id}'")
+        record = get_user_info(name_or_id)
+        if record:
+            logger.info(f"Found record for '{name_or_id}': {record}")
+            return json.dumps(record, ensure_ascii=False)
+        logger.info(f"No record found for '{name_or_id}'")
+        return json.dumps({"found": False, "message": f"No saved memory found for {name_or_id}"}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Save caller's name, language preference, and facts (schemes checked, eligibility answers) to database ONLY AFTER explicit user consent."
+    )
+    async def save_caller_info(
+        self,
+        name: str,
+        language_preference: str = "hi",
+        schemes_checked: str = "",
+        eligibility_answers: str = "",
+        user_id: str = "",
+    ) -> str:
+        """Save or update caller information in SQLite database.
+        IMPORTANT: Only invoke this function when the caller has explicitly granted permission to save their data.
+        """
+        logger.info(f"Saving caller info for '{name}' with consent.")
+        facts: dict[str, Any] = {}
+        if schemes_checked:
+            facts["schemes_checked"] = schemes_checked
+        if eligibility_answers:
+            facts["eligibility_answers"] = eligibility_answers
+
+        res = save_user_info(
+            name=name,
+            language_preference=language_preference,
+            facts=facts,
+            user_id=user_id,
+        )
+        return json.dumps({"success": True, "saved_record": res}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Wipe/delete a caller's saved record from the database ('forget me')."
+    )
+    async def forget_caller_info(self, name_or_id: str) -> str:
+        """Delete caller record from SQLite database upon user request."""
+        logger.info(f"Deleting caller record for: '{name_or_id}'")
+        success = delete_user_info(name_or_id)
+        if success:
+            return json.dumps({"success": True, "message": f"Record for {name_or_id} has been wiped successfully."}, ensure_ascii=False)
+        return json.dumps({"success": False, "message": f"No record found for {name_or_id} to delete."}, ensure_ascii=False)
 
 
 server = AgentServer()
@@ -49,62 +107,83 @@ def prewarm(proc: JobProcess):
 
 server.setup_fnc = prewarm
 
-
 agent_name = os.getenv("AGENT_NAME", "finsaathi")
+
 
 @server.rtc_session(agent_name=agent_name)
 async def my_agent(ctx: JobContext):
     # Logging setup
-    # Add any other context you want in all log entries here
     ctx.log_context_fields = {
         "room": ctx.room.name,
     }
 
+    # Configure LLM with multi-provider support (NVIDIA NIM primary, Groq, OpenAI, Gemini fallbacks)
+    llm_instances = []
+
+    # 1. NVIDIA NIM API Key (PRIMARY)
+    nvidia_key = os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDEA_API_KEY")
+    if nvidia_key and nvidia_key.strip():
+        nvidia_model = os.getenv("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct")
+        logger.info(f"Configuring NVIDIA NIM as primary LLM ({nvidia_model})")
+        llm_instances.append(
+            openai.LLM(
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key=nvidia_key.strip(),
+                model=nvidia_model,
+            )
+        )
+
+    # 2. Groq API Key
+    groq_key = os.getenv("GROQ_API_KEY")
+    if groq_key and groq_key.strip():
+        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        logger.info(f"Adding Groq LLM fallback ({groq_model})")
+        llm_instances.append(
+            openai.LLM(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=groq_key.strip(),
+                model=groq_model,
+            )
+        )
+
+    # 3. OpenAI API Key
+    openai_key = os.getenv("OPENAI_API_KEY")
+    if openai_key and openai_key.strip() and not openai_key.startswith("your_"):
+        logger.info("Adding OpenAI LLM fallback (gpt-4o-mini)")
+        llm_instances.append(openai.LLM(model="gpt-4o-mini", api_key=openai_key.strip()))
+
+    # 4. Google Gemini API Keys (only added if no higher priority provider exists or as last fallback)
+    google_keys = [os.getenv("GOOGLE_API_KEY"), os.getenv("GOOGLE_FALLBACK_API_KEY")]
+    seen_keys = set()
+    for k in google_keys:
+        if k and k.strip() and k.strip() not in seen_keys:
+            seen_keys.add(k.strip())
+            logger.info("Adding Google Gemini LLM fallback (gemini-2.0-flash)")
+            llm_instances.append(google.LLM(model="gemini-2.0-flash", api_key=k.strip()))
+
+    if not llm_instances:
+        llm_service = google.LLM(model="gemini-2.0-flash")
+    elif len(llm_instances) == 1:
+        llm_service = llm_instances[0]
+    else:
+        logger.info(f"Configured LLM FallbackAdapter with {len(llm_instances)} active LLM provider(s).")
+        llm_service = llm.FallbackAdapter(llm_instances, attempt_timeout=15.0)
+
     # Set up a voice AI pipeline using Murf Falcon, Gemini, Deepgram, and the LiveKit turn detector
     session = AgentSession(
-        # Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
-        # See all available models at https://docs.livekit.io/agents/models/stt/
         stt=deepgram.STT(model="nova-3", language="multi"),
-        # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
-        # See all available models at https://docs.livekit.io/agents/models/llm/
-        llm=google.LLM(
-                model="gemini-2.5-flash",
-            ),
-        # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
-        # See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
+        llm=llm_service,
         tts=murf.TTS(
-                voice="Anusha", 
-                locale="en-IN",
-                style="Conversation",
-                tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
-                text_pacing=True
-            ),
-        # VAD and turn detection are used to determine when the user is speaking and when the agent should respond
-        # See more at https://docs.livekit.io/agents/build/turns
+            voice="Anusha",
+            locale="en-IN",
+            style="Conversation",
+            tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
+            text_pacing=True,
+        ),
         turn_detection=MultilingualModel(),
         vad=ctx.proc.userdata["vad"],
-        # allow the LLM to generate a response while waiting for the end of turn
-        # See more at https://docs.livekit.io/agents/build/audio/#preemptive-generation
         preemptive_generation=True,
     )
-
-    # To use a realtime model instead of a voice pipeline, use the following session setup instead.
-    # (Note: This is for the OpenAI Realtime API. For other providers, see https://docs.livekit.io/agents/models/realtime/))
-    # 1. Install livekit-agents[openai]
-    # 2. Set OPENAI_API_KEY in .env.local
-    # 3. Add `from livekit.plugins import openai` to the top of this file
-    # 4. Use the following session setup instead of the version above
-    # session = AgentSession(
-    #     llm=openai.realtime.RealtimeModel(voice="marin")
-    # )
-
-    # # Add a virtual avatar to the session, if desired
-    # # For other providers, see https://docs.livekit.io/agents/models/avatar/
-    # avatar = hedra.AvatarSession(
-    #   avatar_id="...",  # See https://docs.livekit.io/agents/models/avatar/plugins/hedra
-    # )
-    # # Start the avatar and wait for it to join
-    # await avatar.start(session, room=ctx.room)
 
     # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
