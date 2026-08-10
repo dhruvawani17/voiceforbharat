@@ -10,6 +10,13 @@ User speaks → [Deepgram STT] → text → [Gemini LLM] → response → [Murf 
 
 LiveKit handles the real-time audio transport. The agent connects to LiveKit as a participant, listens for user speech, and responds with synthesized audio.
 
+## Day 5 Domain Tools & Real-Time Data
+
+- **`fetch_live_financial_rates`**: Queries live HTTP endpoint (`https://open.er-api.com/v6/latest/INR`) with timeout safety (3.5s). Returns date timestamp and live rates (FD 7.25%-7.75%, Personal Loan 10.5%, PM Mudra 8.5%). On timeout or error, returns a structured fallback payload that prompts the agent to speak a graceful fallback response out loud instead of inventing data.
+- **`check_scheme_eligibility`**: Evaluates eligibility for Indian Government schemes (PM MUDRA, PM Kisan, APY, SCSS, Sukanya Samriddhi). Supports **Tool Chaining** by auto-pulling caller profile memory (age, district, occupation) from SQLite DB (`caller_memory.db`).
+- **UI Data Broadcast**: Publishes JSON payloads via `publish_data(topic="domain_data")` to dynamically render visual rate cards on the Next.js UI.
+
+
 ## Setup
 
 ### 1. Install dependencies

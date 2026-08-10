@@ -13,6 +13,7 @@ import { cn } from '@/lib/shadcn/utils';
 import { TileLayout } from './tile-view';
 
 import { AgentStateBadge, type AgentDisplayState } from '@/components/app/agent-state-badge';
+import { LiveRateCard } from '@/components/app/live-rate-card';
 
 const MotionMessage = motion.create(Shimmer);
 
@@ -219,6 +220,7 @@ export function AgentSessionView_01({
       <div className="absolute top-16 md:top-20 inset-x-0 z-30 flex justify-center pointer-events-none px-4">
         <AgentStateBadge state={currentDisplayState} className="pointer-events-auto" />
       </div>
+      <LiveRateCard />
       {/* transcript */}
 
       <div className="absolute top-0 bottom-[135px] flex w-full flex-col md:bottom-[170px]">

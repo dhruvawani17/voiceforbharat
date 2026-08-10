@@ -23,9 +23,11 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 try:
     from database import delete_user_info, get_user_info, init_db, save_user_info
     from prompt import INITIAL_GREETING, SYSTEM_PROMPT
+    from tools import check_government_scheme, fetch_live_financial_rates
 except ImportError:
     from src.database import delete_user_info, get_user_info, init_db, save_user_info
     from src.prompt import INITIAL_GREETING, SYSTEM_PROMPT
+    from src.tools import check_government_scheme, fetch_live_financial_rates
 
 logger = logging.getLogger("agent")
 
@@ -40,8 +42,9 @@ load_dotenv(find_dotenv(".env"))
 
 
 class Assistant(Agent):
-    def __init__(self) -> None:
+    def __init__(self, room: rtc.Room | None = None) -> None:
         init_db()
+        self.room = room
         super().__init__(instructions=SYSTEM_PROMPT)
 
     @llm.function_tool(
@@ -96,6 +99,70 @@ class Assistant(Agent):
         if success:
             return json.dumps({"success": True, "message": f"Record for {name_or_id} has been wiped successfully."}, ensure_ascii=False)
         return json.dumps({"success": False, "message": f"No record found for {name_or_id} to delete."}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Fetch real-time, live financial interest rates (FD rates, loan rates, RBI repo rate) from live internet market data API. Call this whenever the user asks for current interest rates, FD rates, personal/home/Mudra loan rates, or live market updates. Automatically handles network timeouts gracefully."
+    )
+    async def fetch_live_financial_rates(
+        self,
+        rate_type: str = "all",
+        category: str = "general",
+        district: str = "",
+        simulate_offline: bool = False,
+    ) -> str:
+        """Fetch live financial rates from open market API with date timestamp. Broadcasts visual rate card payload to UI."""
+        logger.info(f"Tool invoked: fetch_live_financial_rates (rate_type={rate_type}, category={category}, offline={simulate_offline})")
+        res = await fetch_live_financial_rates(
+            rate_type=rate_type,
+            category=category,
+            district=district,
+            simulate_offline=simulate_offline,
+        )
+
+        # Broadcast visual UI payload to LiveKit frontend if room is active
+        if self.room and self.room.local_participant:
+            try:
+                payload_json = json.dumps({"type": "FINANCIAL_RATES", "data": res.get("ui_payload", {})})
+                await self.room.local_participant.publish_data(payload_json, topic="domain_data")
+                logger.info("Broadcasted live financial rates UI payload to LiveKit room.")
+            except Exception as e:
+                logger.warning(f"Could not publish UI data packet: {e}")
+
+        return json.dumps(res, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Check caller eligibility, loan amounts, and document checklist for Indian Government financial schemes (PM Mudra Loan, PM Kisan, Atal Pension Yojana, Sukanya Samriddhi, SCSS). Can automatically chain caller profile facts from saved database memory."
+    )
+    async def check_scheme_eligibility(
+        self,
+        scheme_name: str,
+        user_name_or_id: str = "",
+        age: int = 0,
+        occupation: str = "",
+        income: float = 0.0,
+        district: str = "",
+    ) -> str:
+        """Check government scheme eligibility with optional memory tool chaining."""
+        logger.info(f"Tool invoked: check_scheme_eligibility for '{scheme_name}' (user={user_name_or_id})")
+        res = check_government_scheme(
+            scheme_name=scheme_name,
+            user_name_or_id=user_name_or_id,
+            age=age,
+            occupation=occupation,
+            income=income,
+            district=district,
+        )
+
+        # Broadcast visual UI payload to LiveKit frontend if room is active
+        if self.room and self.room.local_participant:
+            try:
+                payload_json = json.dumps({"type": "SCHEME_ELIGIBILITY", "data": res.get("ui_payload", {})})
+                await self.room.local_participant.publish_data(payload_json, topic="domain_data")
+                logger.info("Broadcasted scheme eligibility UI payload to LiveKit room.")
+            except Exception as e:
+                logger.warning(f"Could not publish UI data packet: {e}")
+
+        return json.dumps(res, ensure_ascii=False)
 
 
 server = AgentServer()
@@ -187,7 +254,7 @@ async def my_agent(ctx: JobContext):
 
     # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
-        agent=Assistant(),
+        agent=Assistant(room=ctx.room),
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(

@@ -36,6 +36,25 @@ flowchart LR
 
 ---
 
+## Day 5 — Real-time Domain Tools & Fallbacks (#VoiceForBharat)
+
+FinSaathi features live internet financial tools designed for Bharat financial services:
+
+1. **`fetch_live_financial_rates` (Live Internet Data)**
+   - **Data Source Status:** **LIVE** (fetches real-time market data from open HTTP exchange rate & benchmark APIs: `https://open.er-api.com/v6/latest/INR`).
+   - **Data Timestamps:** Spoken responses and UI widgets explicitly declare data freshness (e.g. *"As of live fetch on 10-Aug-2026"* / *"10 अगस्त 2026 की ताज़ा दरों के अनुसार"*).
+   - **Graceful Spoken Fallback:** If the external API times out (3.5s timeout) or network fails, the tool catches the error and returns baseline rates (`is_live: false`), prompting the agent to gracefully speak out loud: *"माफ़ कीजिये, अभी लाइव ब्याज दर सर्वर से संपर्क नहीं हो पा रहा है। अंतिम उपलब्ध baseline दर के अनुसार..."* instead of going silent or hallucinating rates.
+
+2. **`check_scheme_eligibility` (Government Scheme Eligibility & Tool Chaining)**
+   - Checks eligibility, max loan limits, and document checklists for Indian government schemes (PM MUDRA Yojana, PM Kisan & KCC, Atal Pension Yojana, SCSS, Sukanya Samriddhi).
+   - **Tool Chaining (Advanced):** Automatically chains Day 4 SQLite caller memory (`get_caller_info`). If the caller introduced themselves earlier, their age, occupation, and district are passed directly into scheme eligibility evaluation without re-asking!
+
+3. **Real-time Visual UI Push (`LiveRateCard`) (Advanced)**
+   - When tools execute on the Python backend, structured UI payloads (`FINANCIAL_RATES` & `SCHEME_ELIGIBILITY`) are published to the LiveKit room data channel (`publish_data`).
+   - The Next.js frontend dynamically pops up an interactive glassmorphic `LiveRateCard` visual widget on screen so users can view rates and eligibility cards while FinSaathi speaks!
+
+---
+
 ## Quickstart
 
 ### Prerequisites
