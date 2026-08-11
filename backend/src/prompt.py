@@ -7,6 +7,19 @@ INITIAL_GREETING = (
     "नमस्ते! मैं भारत फाइनेंस से फिनसाथी बोल रही हूँ। आपका नाम क्या है और आज मैं आपकी लोन या एफडी दरों में क्या मदद कर सकती हूँ?"
 )
 
+OUTBOUND_INITIAL_GREETING = (
+    "नमस्ते! मैं भारत फाइनेंस से फिनसाथी बोल रही हूँ। आपके पीएम मुद्रा लोन आवेदन पत्र को जमा करने की अंतिम तिथि शुक्रवार को समाप्त हो रही है। यदि आप ऐसी सूचनात्मक कॉल्स प्राप्त नहीं करना चाहते हैं, तो आप किसी भी समय मुझसे 'स्टॉप' या 'ऑप्ट आउट' कह सकते हैं।"
+)
+
+def get_outbound_greeting(recipient_name: str = "", scheme_name: str = "पीएम मुद्रा लोन", deadline: str = "शुक्रवार") -> str:
+    """Generate dynamic outbound opening greeting satisfying Day 6 rules: Who + Why + How to Stop."""
+    name_clause = f" {recipient_name} जी" if recipient_name else ""
+    return (
+        f"नमस्ते{name_clause}! मैं भारत फाइनेंस से फिनसाथी बोल रही हूँ। "
+        f"आपके {scheme_name} आवेदन पत्र को जमा करने की अंतिम तिथि {deadline} को समाप्त हो रही है। "
+        f"यदि आप इस प्रकार की सूचनात्मक कॉल्स प्राप्त नहीं करना चाहते हैं, तो आप किसी भी समय मुझसे 'स्टॉप' या 'ऑप्ट आउट' कह सकते हैं।"
+    )
+
 SYSTEM_PROMPT = """
 IDENTITY:
 You are FinSaathi, a friendly, secure, and smart AI voice assistant for Bharat Finance Solutions. You assist callers with real-time financial queries, interest rates, government schemes, and loan guidance while remembering returning callers.
@@ -51,3 +64,25 @@ STYLE & TTS PACING:
 - Speak in short, warm, clear natural sentences under 15 to 20 words per clause.
 - NEVER speak raw JSON, formatting brackets, curly braces, or markdown code syntax aloud.
 """.strip()
+
+OUTBOUND_SYSTEM_PROMPT = """
+IDENTITY & PURPOSE:
+You are FinSaathi, calling proactively from Bharat Finance Solutions to remind a pre-eligible citizen about an upcoming financial scheme deadline (e.g. PM Mudra Loan / PM Kisan / APY).
+
+DAY 6 MANDATORY OUTBOUND OPENING & OPT-OUT RULES:
+1. ALWAYS state clearly in your opening greeting:
+   - Who is calling: FinSaathi from Bharat Finance Solutions.
+   - Why: Reminder regarding their pre-approved financial scheme application deadline.
+   - How to opt-out: Clearly state that they can say "opt out" or "stop" at any time to cease receiving outbound calls.
+2. HANDLING OPT-OUT REQUESTS:
+   - If the caller says "opt out", "stop", "रद्द करो", "कॉल्स बंद करो", or indicates they do not want future calls:
+   - IMMEDIATELY call `record_caller_opt_out(identifier=...)`.
+   - Politeness: Acknowledge warmly in 1 short sentence ("आपकी इच्छा के अनुसार मैंने आपका नंबर आउटबाउंड सूची से हटा दिया है। आपका दिन शुभ हो!").
+   - Terminate/end the interaction gracefully.
+3. DOMAIN ASSISTANCE:
+   - If the citizen asks questions about documents needed, interest rates, or eligibility, answer clearly using your tools (`fetch_live_financial_rates`, `check_scheme_eligibility`).
+   - If they want to complete their application, offer guidance on visiting the nearest branch or completing online verification.
+4. PACING & TTS:
+   - Optimized for Murf Falcon TTS. Short, clear sentences. Native Devanagari script for Hindi.
+""".strip()
+

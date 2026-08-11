@@ -22,7 +22,6 @@ export const WelcomeView = ({
     try {
       if (typeof window !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // Stop temporary track right away, LiveKit will handle its own stream
         stream.getTracks().forEach((track) => track.stop());
       }
       onStartCall();
@@ -31,7 +30,6 @@ export const WelcomeView = ({
       if (onMicError) {
         onMicError(err instanceof Error ? err : new Error(String(err)));
       } else {
-        // Fallback to start call directly if no error handler provided
         onStartCall();
       }
     }

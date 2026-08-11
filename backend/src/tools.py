@@ -13,9 +13,9 @@ from typing import Any
 import aiohttp
 
 try:
-    from database import get_user_info
+    from database import get_user_info, set_caller_opt_out
 except ImportError:
-    from src.database import get_user_info
+    from src.database import get_user_info, set_caller_opt_out
 
 logger = logging.getLogger("agent.tools")
 
@@ -280,3 +280,16 @@ def check_government_scheme(
                 "standard_fd": "7.75% p.a.",
             },
         }
+
+
+def record_caller_opt_out(identifier: str, reason: str = "User requested opt-out during call") -> dict[str, Any]:
+    """Record an opt-out preference for a caller so they receive no further outbound calls."""
+    logger.info(f"Recording opt-out preference for: '{identifier}'")
+    set_caller_opt_out(identifier=identifier, reason=reason)
+    return {
+        "success": True,
+        "identifier": identifier,
+        "message": f"Successfully registered opt-out preference for {identifier}.",
+        "spoken_text": "आपकी इच्छा के अनुसार मैंने आपकी जानकारी हमारी आउटबाउंड कॉल सूची से हटा दी है। अब आपको भविष्य में ऐसी कॉल्स प्राप्त नहीं होंगी।",
+    }
+

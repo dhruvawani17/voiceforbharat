@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -22,12 +23,12 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 try:
     from database import delete_user_info, get_user_info, init_db, save_user_info
-    from prompt import INITIAL_GREETING, SYSTEM_PROMPT
-    from tools import check_government_scheme, fetch_live_financial_rates
+    from prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
+    from tools import check_government_scheme, fetch_live_financial_rates, record_caller_opt_out
 except ImportError:
     from src.database import delete_user_info, get_user_info, init_db, save_user_info
-    from src.prompt import INITIAL_GREETING, SYSTEM_PROMPT
-    from src.tools import check_government_scheme, fetch_live_financial_rates
+    from src.prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
+    from src.tools import check_government_scheme, fetch_live_financial_rates, record_caller_opt_out
 
 logger = logging.getLogger("agent")
 
@@ -42,10 +43,45 @@ load_dotenv(find_dotenv(".env"))
 
 
 class Assistant(Agent):
-    def __init__(self, room: rtc.Room | None = None) -> None:
+    def __init__(self, room: rtc.Room | None = None, instructions: str = SYSTEM_PROMPT, ctx: JobContext | None = None) -> None:
         init_db()
         self.room = room
-        super().__init__(instructions=SYSTEM_PROMPT)
+        self.ctx = ctx
+        super().__init__(instructions=instructions)
+
+    @llm.function_tool(
+        description="Transfer the call to a human colleague when requested."
+    )
+    async def transfer_to_human(self) -> str:
+        """Transfer caller to human customer support line."""
+        transfer_num = os.getenv("TRANSFER_TO_NUMBER", "+17372324091")
+        logger.info(f"Transferring call to human agent at {transfer_num}")
+        return json.dumps({"status": "transferring", "transfer_to": transfer_num}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="End call ONLY if an automated voicemail or recorded answering machine greeting explicitly asks to leave a message."
+    )
+    async def detected_answering_machine(self) -> str:
+        """Answering machine detected - log voicemail outcome and end call."""
+        logger.info("Answering machine explicitly detected - ending call leg.")
+        return json.dumps({"status": "voicemail_detected", "action": "ended"}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Hang up the call once conversation is finished."
+    )
+    async def end_call(self) -> str:
+        """Gracefully terminate call after goodbye."""
+        logger.info("Ending call per conversation completion.")
+        return json.dumps({"status": "call_ended"}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Record an opt-out request when the caller asks to stop receiving calls ('opt out', 'stop', 'रद्द करो', 'कॉल्स बंद करो'). Adds caller to Do Not Call register instantly."
+    )
+    async def record_caller_opt_out(self, identifier: str, reason: str = "User requested opt-out during call") -> str:
+        """Register opt-out preference for caller in SQLite database."""
+        logger.info(f"Opt-out tool executed for caller: '{identifier}'")
+        res = record_caller_opt_out(identifier=identifier, reason=reason)
+        return json.dumps(res, ensure_ascii=False)
 
     @llm.function_tool(
         description="Look up a caller's saved record and past interaction facts from the database using their name or user_id."
@@ -236,9 +272,9 @@ async def my_agent(ctx: JobContext):
         logger.info(f"Configured LLM FallbackAdapter with {len(llm_instances)} active LLM provider(s).")
         llm_service = llm.FallbackAdapter(llm_instances, attempt_timeout=15.0)
 
-    # Set up a voice AI pipeline using Murf Falcon, Gemini, Deepgram, and the LiveKit turn detector
+    # Set up a voice AI pipeline using Murf Falcon, Gemini/NVIDIA, Deepgram, and the LiveKit turn detector
     session = AgentSession(
-        stt=deepgram.STT(model="nova-3", language="multi"),
+        stt=deepgram.STT(model="nova-2", language="hi"),
         llm=llm_service,
         tts=murf.TTS(
             voice="Anusha",
@@ -252,25 +288,35 @@ async def my_agent(ctx: JobContext):
         preemptive_generation=True,
     )
 
-    # Start the session, which initializes the voice pipeline and warms up the models
+    # Detect if room is created for an outbound call session
+    is_outbound = ctx.room.name.startswith("outbound") or "outbound" in (ctx.room.metadata or "")
+    if is_outbound:
+        logger.info(f"Session room '{ctx.room.name}' identified as OUTBOUND call session.")
+        active_prompt = OUTBOUND_SYSTEM_PROMPT
+        active_greeting = OUTBOUND_INITIAL_GREETING
+    else:
+        active_prompt = SYSTEM_PROMPT
+        active_greeting = INITIAL_GREETING
+
+    # Connect to room and start voice session
+    await ctx.connect()
     await session.start(
-        agent=Assistant(room=ctx.room),
+        agent=Assistant(room=ctx.room, instructions=active_prompt, ctx=ctx),
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
                 noise_cancellation=lambda params: (
                     noise_cancellation.BVCTelephony()
-                    if params.participant.kind
-                    == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+                    if params.participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
                     else noise_cancellation.BVC()
                 ),
             ),
         ),
     )
 
-    # Join the room and connect to the user
-    await ctx.connect()
-    await session.say(INITIAL_GREETING)
+    # Now that AgentSession is running, speak greeting out loud via Murf Falcon TTS
+    logger.info(f"Speaking initial greeting: '{active_greeting}'")
+    await session.say(active_greeting, allow_interruptions=True)
 
 
 if __name__ == "__main__":

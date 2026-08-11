@@ -22,6 +22,31 @@ def init_db() -> None:
                 last_interaction TEXT
             )
         """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS outbound_calls (
+                call_id TEXT PRIMARY KEY,
+                recipient_name TEXT NOT NULL,
+                phone_number TEXT NOT NULL,
+                scheme_name TEXT NOT NULL,
+                deadline_date TEXT,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                attempts INTEGER DEFAULT 0,
+                max_retries INTEGER DEFAULT 3,
+                next_retry_at TEXT,
+                created_at TEXT NOT NULL,
+                last_updated TEXT NOT NULL,
+                notes TEXT
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS opt_outs (
+                identifier TEXT PRIMARY KEY,
+                opted_out_at TEXT NOT NULL,
+                reason TEXT
+            )
+        """)
         conn.commit()
 
 
@@ -124,3 +149,113 @@ def delete_user_info(identifier: str) -> bool:
         rows_affected = cursor.rowcount
         conn.commit()
         return rows_affected > 0
+
+
+def create_outbound_call_log(
+    call_id: str,
+    recipient_name: str,
+    phone_number: str,
+    scheme_name: str,
+    deadline_date: str = "",
+    max_retries: int = 3,
+) -> dict[str, Any]:
+    """Create a new outbound call log entry in SQLite database."""
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO outbound_calls
+            (call_id, recipient_name, phone_number, scheme_name, deadline_date, status, attempts, max_retries, created_at, last_updated)
+            VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)
+            """,
+            (call_id, recipient_name, phone_number, scheme_name, deadline_date, max_retries, now_iso, now_iso),
+        )
+        conn.commit()
+    return {
+        "call_id": call_id,
+        "recipient_name": recipient_name,
+        "phone_number": phone_number,
+        "scheme_name": scheme_name,
+        "deadline_date": deadline_date,
+        "status": "PENDING",
+        "attempts": 0,
+        "max_retries": max_retries,
+        "created_at": now_iso,
+    }
+
+
+def update_outbound_call_status(
+    call_id: str,
+    status: str,
+    notes: str = "",
+    next_retry_at: str | None = None,
+    increment_attempts: bool = True,
+) -> None:
+    """Update call status, attempt count, retry schedule, and notes for an outbound call."""
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        if increment_attempts:
+            cursor.execute(
+                """
+                UPDATE outbound_calls
+                SET status = ?, attempts = attempts + 1, notes = ?, next_retry_at = ?, last_updated = ?
+                WHERE call_id = ?
+                """,
+                (status, notes, next_retry_at, now_iso, call_id),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE outbound_calls
+                SET status = ?, notes = ?, next_retry_at = ?, last_updated = ?
+                WHERE call_id = ?
+                """,
+                (status, notes, next_retry_at, now_iso, call_id),
+            )
+        conn.commit()
+
+
+def set_caller_opt_out(identifier: str, reason: str = "User requested opt-out during outbound call") -> None:
+    """Record an opt-out preference for a phone number or name so outbound calls cease."""
+    init_db()
+    clean_id = identifier.strip().lower()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO opt_outs (identifier, opted_out_at, reason)
+            VALUES (?, ?, ?)
+            ON CONFLICT(identifier) DO UPDATE SET opted_out_at = excluded.opted_out_at, reason = excluded.reason
+            """,
+            (clean_id, now_iso, reason),
+        )
+        conn.commit()
+
+
+def is_number_opted_out(identifier: str) -> bool:
+    """Check if a phone number or caller name has opted out."""
+    if not identifier:
+        return False
+    init_db()
+    clean_id = identifier.strip().lower()
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT identifier FROM opt_outs WHERE LOWER(identifier) = ?", (clean_id,))
+        return cursor.fetchone() is not None
+
+
+def get_outbound_call_history(limit: int = 20) -> list[dict[str, Any]]:
+    """Retrieve recent outbound call records from SQLite."""
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM outbound_calls ORDER BY created_at DESC LIMIT ?", (limit,))
+        rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
