@@ -10,12 +10,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+import os
 import aiohttp
 
 try:
-    from database import get_user_info, set_caller_opt_out
+    from database import create_or_update_escalation, get_user_info, sanitize_pii, set_caller_opt_out
 except ImportError:
-    from src.database import get_user_info, set_caller_opt_out
+    from src.database import create_or_update_escalation, get_user_info, sanitize_pii, set_caller_opt_out
 
 logger = logging.getLogger("agent.tools")
 
@@ -291,5 +292,113 @@ def record_caller_opt_out(identifier: str, reason: str = "User requested opt-out
         "identifier": identifier,
         "message": f"Successfully registered opt-out preference for {identifier}.",
         "spoken_text": "आपकी इच्छा के अनुसार मैंने आपकी जानकारी हमारी आउटबाउंड कॉल सूची से हटा दी है। अब आपको भविष्य में ऐसी कॉल्स प्राप्त नहीं होंगी।",
+    }
+
+
+async def create_human_help_request(
+    caller_name: str,
+    contact_number: str,
+    category: str,
+    issue_summary: str,
+    actions_checked: str = "",
+    urgency: str = "Medium",
+    language: str = "hi",
+    follow_up_method: str = "Phone Call",
+    user_permission_granted: bool = True,
+) -> dict[str, Any]:
+    """Create or update a human help escalation request after explicit caller consent.
+
+    Applies strict PII sanitization (redacting passwords, OTPs, PINs, bank accounts).
+    """
+    logger.info(f"create_human_help_request invoked for '{caller_name}' (permission={user_permission_granted})")
+
+    if not user_permission_granted:
+        logger.warning(f"Caller '{caller_name}' declined permission to create human help request.")
+        return {
+            "success": False,
+            "permission_granted": False,
+            "message": "User declined permission to share information with human representative.",
+            "spoken_text": (
+                "कोई बात नहीं! आपकी अनुमति के बिना मैंने आपकी कोई जानकारी शेयर नहीं की है। "
+                "यदि आप चाहें तो निकटतम भारत फाइनेंस शाखा में व्यक्तिगत रूप से संपर्क कर सकते हैं।"
+                if language == "hi"
+                else "No problem! Without your consent, no details have been saved or shared. You may visit your nearest Bharat Finance branch for manual assistance."
+            ),
+        }
+
+    ticket = create_or_update_escalation(
+        caller_name=caller_name,
+        contact_number=contact_number,
+        category=category,
+        issue_summary=issue_summary,
+        actions_checked=actions_checked,
+        urgency=urgency,
+        language=language,
+        follow_up_method=follow_up_method,
+    )
+
+    ticket_id = ticket["ticket_id"]
+    is_updated = ticket.get("is_duplicate_updated", False)
+
+    # Optional Discord Webhook Notification
+    discord_webhook = os.getenv("DISCORD_WEBHOOK_URL")
+    if discord_webhook and discord_webhook.strip():
+        try:
+            embed_payload = {
+                "embeds": [
+                    {
+                        "title": f"🚨 Human Help Request: {ticket_id} ({ticket['urgency']})",
+                        "color": 15158332 if ticket['urgency'] in ['High', 'Emergency'] else 3447003,
+                        "fields": [
+                            {"name": "Caller Name", "value": ticket["caller_name"], "inline": True},
+                            {"name": "Contact", "value": ticket["contact_number"], "inline": True},
+                            {"name": "Category", "value": ticket["category"], "inline": True},
+                            {"name": "Follow-Up", "value": ticket["follow_up_method"], "inline": True},
+                            {"name": "Issue Summary (Sanitized)", "value": ticket["issue_summary"], "inline": False},
+                            {"name": "Actions Checked", "value": ticket["actions_checked"] or "Initial Query", "inline": False},
+                        ],
+                        "footer": {"text": "FinSaathi AI Escalation Dispatcher • Day 7"},
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                ]
+            }
+            async with aiohttp.ClientSession() as session:
+                async with session.post(discord_webhook, json=embed_payload, timeout=aiohttp.ClientTimeout(total=4.0)) as resp:
+                    logger.info(f"Discord Webhook notification posted for ticket {ticket_id}. Status: {resp.status}")
+        except Exception as webhook_err:
+            logger.warning(f"Failed to post Discord webhook notification: {webhook_err}")
+
+    if language == "hi":
+        action_verb = "अपडेट" if is_updated else "दर्ज"
+        spoken_text = (
+            f"आपकी सहायता के लिए संदर्भ आईडी {ticket_id} के साथ अनुरोध {action_verb} कर लिया गया है। "
+            f"हमारे वरिष्ठ अधिकारी 24 व्यावसायिक घंटों के भीतर {follow_up_method} के माध्यम से आपसे संपर्क करेंगे।"
+        )
+    else:
+        action_verb = "updated" if is_updated else "created"
+        spoken_text = (
+            f"Your request has been {action_verb} with Reference ID {ticket_id}. "
+            f"A human specialist will reach out to you via {follow_up_method} within 24 business hours."
+        )
+
+    return {
+        "success": True,
+        "permission_granted": True,
+        "ticket_id": ticket_id,
+        "is_duplicate_updated": is_updated,
+        "ticket": ticket,
+        "spoken_text": spoken_text,
+        "ui_payload": {
+            "title": "Human Escalation Request Created",
+            "ticket_id": ticket_id,
+            "caller_name": ticket["caller_name"],
+            "contact_number": ticket["contact_number"],
+            "category": ticket["category"],
+            "issue_summary": ticket["issue_summary"],
+            "urgency": ticket["urgency"],
+            "status": ticket["status"],
+            "follow_up_method": ticket["follow_up_method"],
+            "is_duplicate_updated": is_updated,
+        },
     }
 

@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,24 @@ def init_db() -> None:
                 identifier TEXT PRIMARY KEY,
                 opted_out_at TEXT NOT NULL,
                 reason TEXT
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS escalations (
+                ticket_id TEXT PRIMARY KEY,
+                caller_name TEXT NOT NULL,
+                contact_number TEXT NOT NULL,
+                category TEXT NOT NULL,
+                issue_summary TEXT NOT NULL,
+                actions_checked TEXT,
+                urgency TEXT NOT NULL DEFAULT 'Medium',
+                language TEXT DEFAULT 'hi',
+                follow_up_method TEXT DEFAULT 'Phone Call',
+                status TEXT NOT NULL DEFAULT 'OPEN',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                notes TEXT
             )
         """)
         conn.commit()
@@ -258,4 +277,177 @@ def get_outbound_call_history(limit: int = 20) -> list[dict[str, Any]]:
         cursor.execute("SELECT * FROM outbound_calls ORDER BY created_at DESC LIMIT ?", (limit,))
         rows = cursor.fetchall()
         return [dict(r) for r in rows]
+
+
+def sanitize_pii(text: str) -> str:
+    """Scrub sensitive credentials (OTPs, PINs, Passwords, Card/Account #s) from text summary."""
+    if not text:
+        return ""
+    # Redact 16-digit card numbers / 12-digit account numbers
+    text = re.sub(r"\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b", "[CARD_REDACTED]", text)
+    text = re.sub(r"\b\d{10,18}\b", "[ACCOUNT_REDACTED]", text)
+    # Redact explicit OTPs or PIN patterns
+    text = re.sub(r"(?i)\b(otp|pin|password|cvv|secret)\s*[:=]?\s*\w+", r"\1: [REDACTED]", text)
+    text = re.sub(r"\b\d{4,6}\b", "[CODE_REDACTED]", text)
+    return text.strip()
+
+
+def create_or_update_escalation(
+    caller_name: str,
+    contact_number: str,
+    category: str,
+    issue_summary: str,
+    actions_checked: str = "",
+    urgency: str = "Medium",
+    language: str = "hi",
+    follow_up_method: str = "Phone Call",
+) -> dict[str, Any]:
+    """Create a new escalation request or update an existing open request for the same caller.
+
+    Applies PII redaction and prevents duplicate open tickets.
+    """
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_name = caller_name.strip() or "Anonymous Citizen"
+    clean_contact = contact_number.strip() or "Not Provided"
+    clean_category = category.strip() or "General Escalation"
+
+    # Redact sensitive information
+    safe_summary = sanitize_pii(issue_summary)
+    safe_actions = sanitize_pii(actions_checked)
+
+    valid_urgencies = ["Low", "Medium", "High", "Emergency"]
+    clean_urgency = urgency.title() if urgency.title() in valid_urgencies else "Medium"
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        # Check for duplicate OPEN or IN_PROGRESS ticket for same caller/phone and category
+        cursor.execute(
+            """
+            SELECT * FROM escalations
+            WHERE (LOWER(caller_name) = LOWER(?) OR contact_number = ?)
+              AND LOWER(category) = LOWER(?)
+              AND status IN ('OPEN', 'IN_PROGRESS')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (clean_name, clean_contact, clean_category),
+        )
+        existing = cursor.fetchone()
+
+        if existing:
+            ticket_id = existing["ticket_id"]
+            updated_summary = f"{existing['issue_summary']} | Additional Info: {safe_summary}"
+            cursor.execute(
+                """
+                UPDATE escalations
+                SET issue_summary = ?, actions_checked = ?, urgency = ?, updated_at = ?, notes = 'Updated with additional details.'
+                WHERE ticket_id = ?
+                """,
+                (updated_summary, safe_actions, clean_urgency, now_iso, ticket_id),
+            )
+            conn.commit()
+            return {
+                "ticket_id": ticket_id,
+                "is_duplicate_updated": True,
+                "status": existing["status"],
+                "caller_name": clean_name,
+                "contact_number": clean_contact,
+                "category": clean_category,
+                "issue_summary": updated_summary,
+                "actions_checked": safe_actions,
+                "urgency": clean_urgency,
+                "language": language,
+                "follow_up_method": follow_up_method,
+                "created_at": existing["created_at"],
+                "updated_at": now_iso,
+            }
+        else:
+            # Generate new ticket ID e.g. ESC-2026-X8F9
+            import random
+            rand_suffix = "".join(random.choices("0123456789ABCDEF", k=4))
+            ticket_id = f"ESC-2026-{rand_suffix}"
+
+            cursor.execute(
+                """
+                INSERT INTO escalations (
+                    ticket_id, caller_name, contact_number, category, issue_summary,
+                    actions_checked, urgency, language, follow_up_method, status,
+                    created_at, updated_at, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, 'Initial human help request created.')
+                """,
+                (
+                    ticket_id,
+                    clean_name,
+                    clean_contact,
+                    clean_category,
+                    safe_summary,
+                    safe_actions,
+                    clean_urgency,
+                    language,
+                    follow_up_method,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+
+            return {
+                "ticket_id": ticket_id,
+                "is_duplicate_updated": False,
+                "status": "OPEN",
+                "caller_name": clean_name,
+                "contact_number": clean_contact,
+                "category": clean_category,
+                "issue_summary": safe_summary,
+                "actions_checked": safe_actions,
+                "urgency": clean_urgency,
+                "language": language,
+                "follow_up_method": follow_up_method,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+
+
+def get_escalations(status_filter: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    """Retrieve escalation requests from SQLite database."""
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        if status_filter and status_filter.strip():
+            cursor.execute(
+                "SELECT * FROM escalations WHERE LOWER(status) = LOWER(?) ORDER BY created_at DESC LIMIT ?",
+                (status_filter.strip(), limit),
+            )
+        else:
+            cursor.execute("SELECT * FROM escalations ORDER BY created_at DESC LIMIT ?", (limit,))
+        rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+def update_escalation_status(ticket_id: str, status: str, notes: str = "") -> dict[str, Any] | None:
+    """Update status of an escalation ticket (OPEN, IN_PROGRESS, RESOLVED)."""
+    init_db()
+    clean_id = ticket_id.strip()
+    clean_status = status.strip().upper()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE escalations
+            SET status = ?, notes = ?, updated_at = ?
+            WHERE ticket_id = ?
+            """,
+            (clean_status, notes, now_iso, clean_id),
+        )
+        conn.commit()
+
+        cursor.execute("SELECT * FROM escalations WHERE ticket_id = ?", (clean_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
 

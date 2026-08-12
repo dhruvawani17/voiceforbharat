@@ -24,11 +24,11 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 try:
     from database import delete_user_info, get_user_info, init_db, save_user_info
     from prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
-    from tools import check_government_scheme, fetch_live_financial_rates, record_caller_opt_out
+    from tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 except ImportError:
     from src.database import delete_user_info, get_user_info, init_db, save_user_info
     from src.prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
-    from src.tools import check_government_scheme, fetch_live_financial_rates, record_caller_opt_out
+    from src.tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 
 logger = logging.getLogger("agent")
 
@@ -200,6 +200,46 @@ class Assistant(Agent):
 
         return json.dumps(res, ensure_ascii=False)
 
+    @llm.function_tool(
+        description="Create a human help escalation request when a caller query requires human manager assistance (e.g. fraud/disputes or high-value loans > ₹10 Lakhs). STRICTLY REQUIRES EXPLICIT USER PERMISSION FIRST."
+    )
+    async def create_escalation(
+        self,
+        caller_name: str,
+        contact_number: str,
+        category: str,
+        issue_summary: str,
+        actions_checked: str = "",
+        urgency: str = "Medium",
+        language: str = "hi",
+        follow_up_method: str = "Phone Call",
+        user_permission_granted: bool = True,
+    ) -> str:
+        """Create or update a human help request with PII scrubbing and broadcast to UI."""
+        logger.info(f"Tool invoked: create_escalation for '{caller_name}' (permission={user_permission_granted})")
+        res = await create_human_help_request(
+            caller_name=caller_name,
+            contact_number=contact_number,
+            category=category,
+            issue_summary=issue_summary,
+            actions_checked=actions_checked,
+            urgency=urgency,
+            language=language,
+            follow_up_method=follow_up_method,
+            user_permission_granted=user_permission_granted,
+        )
+
+        # Broadcast visual UI payload to LiveKit frontend if room is active
+        if self.room and self.room.local_participant and res.get("success"):
+            try:
+                payload_json = json.dumps({"type": "HUMAN_ESCALATION", "data": res.get("ui_payload", {})})
+                await self.room.local_participant.publish_data(payload_json, topic="domain_data")
+                logger.info("Broadcasted human escalation UI payload to LiveKit room.")
+            except Exception as e:
+                logger.warning(f"Could not publish UI escalation data packet: {e}")
+
+        return json.dumps(res, ensure_ascii=False)
+
 
 server = AgentServer()
 
@@ -220,57 +260,50 @@ async def my_agent(ctx: JobContext):
         "room": ctx.room.name,
     }
 
-    # Configure LLM with multi-provider support (NVIDIA NIM primary, Groq, OpenAI, Gemini fallbacks)
-    llm_instances = []
-
-    # 1. NVIDIA NIM API Key (PRIMARY)
+    # Configure LLM: NVIDIA NIM as dedicated primary LLM if configured
     nvidia_key = os.getenv("NVIDIA_API_KEY") or os.getenv("NVIDEA_API_KEY")
     if nvidia_key and nvidia_key.strip():
         nvidia_model = os.getenv("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct")
-        logger.info(f"Configuring NVIDIA NIM as primary LLM ({nvidia_model})")
-        llm_instances.append(
-            openai.LLM(
-                base_url="https://integrate.api.nvidia.com/v1",
-                api_key=nvidia_key.strip(),
-                model=nvidia_model,
-            )
+        logger.info(f"Using NVIDIA NIM as dedicated primary LLM ({nvidia_model})")
+        llm_service = openai.LLM(
+            base_url="https://integrate.api.nvidia.com/v1",
+            api_key=nvidia_key.strip(),
+            model=nvidia_model,
         )
-
-    # 2. Groq API Key
-    groq_key = os.getenv("GROQ_API_KEY")
-    if groq_key and groq_key.strip():
-        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-        logger.info(f"Adding Groq LLM fallback ({groq_model})")
-        llm_instances.append(
-            openai.LLM(
-                base_url="https://api.groq.com/openai/v1",
-                api_key=groq_key.strip(),
-                model=groq_model,
-            )
-        )
-
-    # 3. OpenAI API Key
-    openai_key = os.getenv("OPENAI_API_KEY")
-    if openai_key and openai_key.strip() and not openai_key.startswith("your_"):
-        logger.info("Adding OpenAI LLM fallback (gpt-4o-mini)")
-        llm_instances.append(openai.LLM(model="gpt-4o-mini", api_key=openai_key.strip()))
-
-    # 4. Google Gemini API Keys (only added if no higher priority provider exists or as last fallback)
-    google_keys = [os.getenv("GOOGLE_API_KEY"), os.getenv("GOOGLE_FALLBACK_API_KEY")]
-    seen_keys = set()
-    for k in google_keys:
-        if k and k.strip() and k.strip() not in seen_keys:
-            seen_keys.add(k.strip())
-            logger.info("Adding Google Gemini LLM fallback (gemini-2.0-flash)")
-            llm_instances.append(google.LLM(model="gemini-2.0-flash", api_key=k.strip()))
-
-    if not llm_instances:
-        llm_service = google.LLM(model="gemini-2.0-flash")
-    elif len(llm_instances) == 1:
-        llm_service = llm_instances[0]
     else:
-        logger.info(f"Configured LLM FallbackAdapter with {len(llm_instances)} active LLM provider(s).")
-        llm_service = llm.FallbackAdapter(llm_instances, attempt_timeout=15.0)
+        llm_instances = []
+        groq_key = os.getenv("GROQ_API_KEY")
+        if groq_key and groq_key.strip():
+            groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+            logger.info(f"Using Groq LLM ({groq_model})")
+            llm_instances.append(
+                openai.LLM(
+                    base_url="https://api.groq.com/openai/v1",
+                    api_key=groq_key.strip(),
+                    model=groq_model,
+                )
+            )
+
+        openai_key = os.getenv("OPENAI_API_KEY")
+        if openai_key and openai_key.strip() and not openai_key.startswith("your_"):
+            logger.info("Using OpenAI LLM (gpt-4o-mini)")
+            llm_instances.append(openai.LLM(model="gpt-4o-mini", api_key=openai_key.strip()))
+
+        google_keys = [os.getenv("GOOGLE_API_KEY"), os.getenv("GOOGLE_FALLBACK_API_KEY")]
+        gemini_model = os.getenv("GOOGLE_MODEL", "gemini-1.5-flash")
+        for k in google_keys:
+            if k and k.strip():
+                logger.info(f"Using Google Gemini LLM ({gemini_model})")
+                llm_instances.append(google.LLM(model=gemini_model, api_key=k.strip()))
+                break
+
+        if not llm_instances:
+            llm_service = google.LLM(model=gemini_model)
+        elif len(llm_instances) == 1:
+            llm_service = llm_instances[0]
+        else:
+            logger.info(f"Configured LLM FallbackAdapter with {len(llm_instances)} active LLM provider(s).")
+            llm_service = llm.FallbackAdapter(llm_instances, attempt_timeout=15.0)
 
     # Set up a voice AI pipeline using Murf Falcon, Gemini/NVIDIA, Deepgram, and the LiveKit turn detector
     session = AgentSession(

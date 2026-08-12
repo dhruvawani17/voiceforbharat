@@ -9,6 +9,9 @@ import { AgentSessionView_01 } from '@/components/agents-ui/blocks/agent-session
 import { WelcomeView } from '@/components/app/welcome-view';
 import { MicPermissionModal } from '@/components/app/mic-permission-modal';
 import type { AgentDisplayState } from '@/components/app/agent-state-badge';
+import { HumanHelpCard } from '@/components/app/human-help-card';
+import { EscalationsDashboard } from '@/components/app/escalations-dashboard';
+import { Phone, ShieldAlert } from 'lucide-react';
 
 const MotionWelcomeView = motion.create(WelcomeView);
 const MotionSessionView = motion.create(AgentSessionView_01);
@@ -45,6 +48,7 @@ export function ViewController({ appConfig }: ViewControllerProps) {
 
   const [micErrorModalOpen, setMicErrorModalOpen] = useState(false);
   const [micErrorMessage, setMicErrorMessage] = useState('');
+  const [activeTab, setActiveTab] = useState<'agent' | 'dashboard'>('agent');
 
   useEffect(() => {
     if (isConnected) {
@@ -96,9 +100,50 @@ export function ViewController({ appConfig }: ViewControllerProps) {
 
   return (
     <>
+      {/* Top Header Mode Toggle */}
+      {!isConnected && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 bg-background/80 backdrop-blur-md p-1.5 rounded-full border border-border shadow-lg">
+          <button
+            onClick={() => setActiveTab('agent')}
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+              activeTab === 'agent'
+                ? 'bg-primary text-primary-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Phone className="h-3.5 w-3.5" />
+            Voice Assistant
+          </button>
+          <button
+            onClick={() => setActiveTab('dashboard')}
+            className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+              activeTab === 'dashboard'
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Human Help Center (Day 7)
+          </button>
+        </div>
+      )}
+
       <AnimatePresence mode="wait">
+        {/* Supervisor Escalations Dashboard View */}
+        {!isConnected && activeTab === 'dashboard' && (
+          <motion.div
+            key="dashboard-view"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            className="w-full pt-16 pb-8"
+          >
+            <EscalationsDashboard />
+          </motion.div>
+        )}
+
         {/* Welcome & Call Ended View */}
-        {!isConnected && (
+        {!isConnected && activeTab === 'agent' && (
           <MotionWelcomeView
             key="welcome"
             {...VIEW_MOTION_PROPS}
@@ -111,28 +156,32 @@ export function ViewController({ appConfig }: ViewControllerProps) {
 
         {/* Active Session view */}
         {isConnected && (
-          <MotionSessionView
-            key="session-view"
-            {...VIEW_MOTION_PROPS}
-            supportsChatInput={appConfig.supportsChatInput}
-            supportsVideoInput={appConfig.supportsVideoInput}
-            supportsScreenShare={appConfig.supportsScreenShare}
-            isPreConnectBufferEnabled={appConfig.isPreConnectBufferEnabled}
-            audioVisualizerType={appConfig.audioVisualizerType}
-            audioVisualizerColor={
-              resolvedTheme === 'dark'
-                ? appConfig.audioVisualizerColorDark
-                : appConfig.audioVisualizerColor
-            }
-            audioVisualizerColorShift={appConfig.audioVisualizerColorShift}
-            audioVisualizerBarCount={appConfig.audioVisualizerBarCount}
-            audioVisualizerGridRowCount={appConfig.audioVisualizerGridRowCount}
-            audioVisualizerGridColumnCount={appConfig.audioVisualizerGridColumnCount}
-            audioVisualizerRadialBarCount={appConfig.audioVisualizerRadialBarCount}
-            audioVisualizerRadialRadius={appConfig.audioVisualizerRadialRadius}
-            audioVisualizerWaveLineWidth={appConfig.audioVisualizerWaveLineWidth}
-            className="fixed inset-0"
-          />
+          <>
+            <MotionSessionView
+              key="session-view"
+              {...VIEW_MOTION_PROPS}
+              supportsChatInput={appConfig.supportsChatInput}
+              supportsVideoInput={appConfig.supportsVideoInput}
+              supportsScreenShare={appConfig.supportsScreenShare}
+              isPreConnectBufferEnabled={appConfig.isPreConnectBufferEnabled}
+              audioVisualizerType={appConfig.audioVisualizerType}
+              audioVisualizerColor={
+                resolvedTheme === 'dark'
+                  ? appConfig.audioVisualizerColorDark
+                  : appConfig.audioVisualizerColor
+              }
+              audioVisualizerColorShift={appConfig.audioVisualizerColorShift}
+              audioVisualizerBarCount={appConfig.audioVisualizerBarCount}
+              audioVisualizerGridRowCount={appConfig.audioVisualizerGridRowCount}
+              audioVisualizerGridColumnCount={appConfig.audioVisualizerGridColumnCount}
+              audioVisualizerRadialBarCount={appConfig.audioVisualizerRadialBarCount}
+              audioVisualizerRadialRadius={appConfig.audioVisualizerRadialRadius}
+              audioVisualizerWaveLineWidth={appConfig.audioVisualizerWaveLineWidth}
+              className="fixed inset-0"
+            />
+            {/* Live Visual Escalation Card Overlay */}
+            <HumanHelpCard />
+          </>
         )}
       </AnimatePresence>
 
@@ -148,4 +197,5 @@ export function ViewController({ appConfig }: ViewControllerProps) {
       />
     </>
   );
+
 }
