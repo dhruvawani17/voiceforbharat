@@ -111,10 +111,13 @@ export function AgentStateBadge({
       {state === 'ready' && onStartCall && (
         <Button
           size="lg"
-          onClick={onStartCall}
-          className="mt-2 w-64 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-mono text-xs font-bold tracking-wider uppercase shadow-lg shadow-emerald-600/20 transition-all hover:scale-105"
+          onClick={(e) => {
+            e.stopPropagation();
+            onStartCall();
+          }}
+          className="mt-3 w-72 h-12 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-mono text-xs font-extrabold tracking-wider uppercase shadow-xl shadow-emerald-500/30 transition-all hover:scale-105 active:scale-95 cursor-pointer pointer-events-auto relative z-30 border border-emerald-400/40"
         >
-          <Play size={16} weight="fill" className="mr-2" />
+          <Play size={18} weight="fill" className="mr-2 fill-zinc-950" />
           Start FinSaathi Assistant
         </Button>
       )}
@@ -123,10 +126,13 @@ export function AgentStateBadge({
       {state === 'call_ended' && onRestartCall && (
         <Button
           size="lg"
-          onClick={onRestartCall}
-          className="mt-2 w-64 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-mono text-xs font-bold tracking-wider uppercase shadow-lg transition-all hover:scale-105"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRestartCall();
+          }}
+          className="mt-3 w-72 h-12 rounded-full bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-mono text-xs font-extrabold tracking-wider uppercase shadow-xl shadow-emerald-500/30 transition-all hover:scale-105 active:scale-95 cursor-pointer pointer-events-auto relative z-30 border border-emerald-400/40"
         >
-          <Play size={16} weight="fill" className="mr-2" />
+          <Play size={18} weight="fill" className="mr-2 fill-zinc-950" />
           Start New Conversation
         </Button>
       )}

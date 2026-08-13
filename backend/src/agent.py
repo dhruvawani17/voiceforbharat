@@ -22,11 +22,11 @@ from livekit.plugins import deepgram, google, murf, noise_cancellation, openai, 
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 try:
-    from database import delete_user_info, get_user_info, init_db, save_user_info
+    from database import delete_user_info, get_user_info, init_db, record_call_end, record_call_start, record_call_tool_used, save_user_info
     from prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
     from tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 except ImportError:
-    from src.database import delete_user_info, get_user_info, init_db, save_user_info
+    from src.database import delete_user_info, get_user_info, init_db, record_call_end, record_call_start, record_call_tool_used, save_user_info
     from src.prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
     from src.tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 
@@ -43,10 +43,11 @@ load_dotenv(find_dotenv(".env"))
 
 
 class Assistant(Agent):
-    def __init__(self, room: rtc.Room | None = None, instructions: str = SYSTEM_PROMPT, ctx: JobContext | None = None) -> None:
+    def __init__(self, room: rtc.Room | None = None, instructions: str = SYSTEM_PROMPT, ctx: JobContext | None = None, call_id: str = "") -> None:
         init_db()
         self.room = room
         self.ctx = ctx
+        self.call_id = call_id
         super().__init__(instructions=instructions)
 
     @llm.function_tool(
@@ -54,6 +55,7 @@ class Assistant(Agent):
     )
     async def transfer_to_human(self) -> str:
         """Transfer caller to human customer support line."""
+        record_call_tool_used(self.call_id, "transfer_to_human")
         transfer_num = os.getenv("TRANSFER_TO_NUMBER", "+17372324091")
         logger.info(f"Transferring call to human agent at {transfer_num}")
         return json.dumps({"status": "transferring", "transfer_to": transfer_num}, ensure_ascii=False)
@@ -63,6 +65,7 @@ class Assistant(Agent):
     )
     async def detected_answering_machine(self) -> str:
         """Answering machine detected - log voicemail outcome and end call."""
+        record_call_tool_used(self.call_id, "detected_answering_machine")
         logger.info("Answering machine explicitly detected - ending call leg.")
         return json.dumps({"status": "voicemail_detected", "action": "ended"}, ensure_ascii=False)
 
@@ -71,6 +74,7 @@ class Assistant(Agent):
     )
     async def end_call(self) -> str:
         """Gracefully terminate call after goodbye."""
+        record_call_tool_used(self.call_id, "end_call", "GENERAL_ENQUIRY_COMPLETED")
         logger.info("Ending call per conversation completion.")
         return json.dumps({"status": "call_ended"}, ensure_ascii=False)
 
@@ -79,6 +83,7 @@ class Assistant(Agent):
     )
     async def record_caller_opt_out(self, identifier: str, reason: str = "User requested opt-out during call") -> str:
         """Register opt-out preference for caller in SQLite database."""
+        record_call_tool_used(self.call_id, "record_caller_opt_out", "OPT_OUT_REGISTERED")
         logger.info(f"Opt-out tool executed for caller: '{identifier}'")
         res = record_caller_opt_out(identifier=identifier, reason=reason)
         return json.dumps(res, ensure_ascii=False)
@@ -88,6 +93,7 @@ class Assistant(Agent):
     )
     async def get_caller_info(self, name_or_id: str) -> str:
         """Look up saved user record and past interaction facts from SQLite database."""
+        record_call_tool_used(self.call_id, "get_caller_info", "MEMORY_ACCESSED")
         logger.info(f"Looking up caller info for: '{name_or_id}'")
         record = get_user_info(name_or_id)
         if record:
@@ -110,6 +116,7 @@ class Assistant(Agent):
         """Save or update caller information in SQLite database.
         IMPORTANT: Only invoke this function when the caller has explicitly granted permission to save their data.
         """
+        record_call_tool_used(self.call_id, "save_caller_info", "MEMORY_SAVED")
         logger.info(f"Saving caller info for '{name}' with consent.")
         facts: dict[str, Any] = {}
         if schemes_checked:
@@ -130,6 +137,7 @@ class Assistant(Agent):
     )
     async def forget_caller_info(self, name_or_id: str) -> str:
         """Delete caller record from SQLite database upon user request."""
+        record_call_tool_used(self.call_id, "forget_caller_info")
         logger.info(f"Deleting caller record for: '{name_or_id}'")
         success = delete_user_info(name_or_id)
         if success:
@@ -147,6 +155,7 @@ class Assistant(Agent):
         simulate_offline: bool = False,
     ) -> str:
         """Fetch live financial rates from open market API with date timestamp. Broadcasts visual rate card payload to UI."""
+        record_call_tool_used(self.call_id, "fetch_live_financial_rates", "RATES_INFO_PROVIDED")
         logger.info(f"Tool invoked: fetch_live_financial_rates (rate_type={rate_type}, category={category}, offline={simulate_offline})")
         res = await fetch_live_financial_rates(
             rate_type=rate_type,
@@ -179,6 +188,7 @@ class Assistant(Agent):
         district: str = "",
     ) -> str:
         """Check government scheme eligibility with optional memory tool chaining."""
+        record_call_tool_used(self.call_id, "check_scheme_eligibility", "SCHEME_CHECK_COMPLETED")
         logger.info(f"Tool invoked: check_scheme_eligibility for '{scheme_name}' (user={user_name_or_id})")
         res = check_government_scheme(
             scheme_name=scheme_name,
@@ -216,6 +226,7 @@ class Assistant(Agent):
         user_permission_granted: bool = True,
     ) -> str:
         """Create or update a human help request with PII scrubbing and broadcast to UI."""
+        record_call_tool_used(self.call_id, "create_escalation", "ESCALATION_CREATED")
         logger.info(f"Tool invoked: create_escalation for '{caller_name}' (permission={user_permission_granted})")
         res = await create_human_help_request(
             caller_name=caller_name,
@@ -331,25 +342,43 @@ async def my_agent(ctx: JobContext):
         active_prompt = SYSTEM_PROMPT
         active_greeting = INITIAL_GREETING
 
-    # Connect to room and start voice session
-    await ctx.connect()
-    await session.start(
-        agent=Assistant(room=ctx.room, instructions=active_prompt, ctx=ctx),
-        room=ctx.room,
-        room_options=room_io.RoomOptions(
-            audio_input=room_io.AudioInputOptions(
-                noise_cancellation=lambda params: (
-                    noise_cancellation.BVCTelephony()
-                    if params.participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-                    else noise_cancellation.BVC()
+    # Day 8: Call Analytics tracking
+    import time
+    call_id = f"call_{ctx.room.name}_{int(time.time())}"
+    
+    if is_outbound:
+        channel = "Outbound"
+    elif ctx.room.name.startswith("sip") or "sip" in (ctx.room.metadata or "").lower():
+        channel = "SIP"
+    else:
+        channel = "Browser"
+
+    caller_id = "Browser Caller"
+    record_call_start(call_id=call_id, room_name=ctx.room.name, channel=channel, caller_id=caller_id)
+
+    try:
+        # Connect to room and start voice session
+        await ctx.connect()
+        await session.start(
+            agent=Assistant(room=ctx.room, instructions=active_prompt, ctx=ctx, call_id=call_id),
+            room=ctx.room,
+            room_options=room_io.RoomOptions(
+                audio_input=room_io.AudioInputOptions(
+                    noise_cancellation=lambda params: (
+                        noise_cancellation.BVCTelephony()
+                        if params.participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+                        else noise_cancellation.BVC()
+                    ),
                 ),
             ),
-        ),
-    )
+        )
 
-    # Now that AgentSession is running, speak greeting out loud via Murf Falcon TTS
-    logger.info(f"Speaking initial greeting: '{active_greeting}'")
-    await session.say(active_greeting, allow_interruptions=True)
+        # Now that AgentSession is running, speak greeting out loud via Murf Falcon TTS
+        logger.info(f"Speaking initial greeting: '{active_greeting}'")
+        await session.say(active_greeting, allow_interruptions=True)
+    finally:
+        logger.info(f"Finalizing call analytics for session call_id: '{call_id}'")
+        record_call_end(call_id=call_id)
 
 
 if __name__ == "__main__":

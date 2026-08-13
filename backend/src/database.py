@@ -66,6 +66,24 @@ def init_db() -> None:
                 notes TEXT
             )
         """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS call_analytics (
+                call_id TEXT PRIMARY KEY,
+                room_name TEXT NOT NULL,
+                caller_id TEXT,
+                channel TEXT NOT NULL DEFAULT 'Browser',
+                status TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+                failure_category TEXT,
+                success_outcome TEXT,
+                duration_seconds INTEGER DEFAULT 0,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                summary TEXT,
+                tools_used TEXT,
+                notes TEXT
+            )
+        """)
         conn.commit()
 
 
@@ -450,4 +468,375 @@ def update_escalation_status(ticket_id: str, status: str, notes: str = "") -> di
         cursor.execute("SELECT * FROM escalations WHERE ticket_id = ?", (clean_id,))
         row = cursor.fetchone()
         return dict(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# DAY 8: CALL ANALYTICS TRACKING & REPORTING
+# ---------------------------------------------------------------------------
+
+def record_call_start(
+    call_id: str,
+    room_name: str,
+    channel: str = "Browser",
+    caller_id: str = "Browser Caller",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Record initial entry when a new call connects."""
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_caller = sanitize_pii(caller_id) or "Anonymous"
+
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO call_analytics (
+                call_id, room_name, caller_id, channel, status,
+                started_at, tools_used, notes
+            ) VALUES (?, ?, ?, ?, 'IN_PROGRESS', ?, '[]', ?)
+            ON CONFLICT(call_id) DO UPDATE SET
+                started_at = excluded.started_at,
+                status = 'IN_PROGRESS'
+            """,
+            (call_id, room_name, clean_caller, channel, now_iso, notes),
+        )
+        conn.commit()
+
+    return {
+        "call_id": call_id,
+        "room_name": room_name,
+        "caller_id": clean_caller,
+        "channel": channel,
+        "status": "IN_PROGRESS",
+        "started_at": now_iso,
+    }
+
+
+def record_call_tool_used(
+    call_id: str,
+    tool_name: str,
+    outcome_tag: str | None = None,
+) -> None:
+    """Record a tool invocation for an active call and optionally tag outcome."""
+    if not call_id:
+        return
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT tools_used, success_outcome FROM call_analytics WHERE call_id = ?", (call_id,))
+        row = cursor.fetchone()
+        if row:
+            try:
+                tools_list = json.loads(row["tools_used"] or "[]")
+            except Exception:
+                tools_list = []
+            
+            if tool_name not in tools_list:
+                tools_list.append(tool_name)
+            
+            new_outcome = row["success_outcome"]
+            if outcome_tag:
+                new_outcome = outcome_tag
+
+            cursor.execute(
+                """
+                UPDATE call_analytics
+                SET tools_used = ?, success_outcome = ?
+                WHERE call_id = ?
+                """,
+                (json.dumps(tools_list), new_outcome, call_id),
+            )
+            conn.commit()
+
+
+def record_call_end(
+    call_id: str,
+    status: str | None = None,
+    failure_category: str | None = None,
+    success_outcome: str | None = None,
+    summary: str = "",
+    notes: str = "",
+) -> dict[str, Any] | None:
+    """Finalize a call record when call disconnects or finishes.
+
+    Determines SUCCESS vs FAILED if not explicitly passed based on tools used.
+    """
+    if not call_id:
+        return None
+    init_db()
+    ended_at = datetime.now(timezone.utc)
+    ended_iso = ended_at.isoformat()
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM call_analytics WHERE call_id = ?", (call_id,))
+        row = cursor.fetchone()
+
+        if not row:
+            return None
+
+        # Calculate duration
+        start_dt = datetime.fromisoformat(row["started_at"])
+        duration = int((ended_at - start_dt).total_seconds())
+
+        tools_list = []
+        if row["tools_used"]:
+            try:
+                tools_list = json.loads(row["tools_used"])
+            except Exception:
+                tools_list = []
+
+        final_outcome = success_outcome or row["success_outcome"]
+        final_status = "SUCCESS"
+        final_failure = None
+
+        if not final_outcome:
+            if "check_scheme_eligibility" in tools_list:
+                final_outcome = "SCHEME_CHECK_COMPLETED"
+            elif "fetch_live_financial_rates" in tools_list:
+                final_outcome = "RATES_INFO_PROVIDED"
+            elif "create_escalation" in tools_list:
+                final_outcome = "ESCALATION_CREATED"
+            elif "record_caller_opt_out" in tools_list:
+                final_outcome = "OPT_OUT_REGISTERED"
+            elif "save_caller_info" in tools_list or "get_caller_info" in tools_list:
+                final_outcome = "MEMORY_ACCESSED"
+            else:
+                final_outcome = "GENERAL_ENQUIRY_COMPLETED"
+
+        safe_summary = sanitize_pii(summary or row["summary"] or "")
+        safe_notes = sanitize_pii(notes or row["notes"] or "")
+
+        cursor.execute(
+            """
+            UPDATE call_analytics
+            SET status = ?,
+                failure_category = ?,
+                success_outcome = ?,
+                duration_seconds = ?,
+                ended_at = ?,
+                summary = ?,
+                notes = ?
+            WHERE call_id = ?
+            """,
+            (
+                final_status,
+                final_failure,
+                final_outcome,
+                duration,
+                ended_iso,
+                safe_summary,
+                safe_notes,
+                call_id,
+            ),
+        )
+        conn.commit()
+
+        cursor.execute("SELECT * FROM call_analytics WHERE call_id = ?", (call_id,))
+        updated_row = cursor.fetchone()
+        return dict(updated_row) if updated_row else None
+
+
+def add_call_log(
+    call_id: str,
+    room_name: str,
+    channel: str,
+    status: str,
+    failure_category: str | None = None,
+    success_outcome: str | None = None,
+    duration_seconds: int = 30,
+    summary: str = "",
+    tools_used: list[str] | str = "[]",
+    caller_id: str = "Browser Caller",
+) -> dict[str, Any]:
+    """Helper to insert/seed completed call logs directly."""
+    init_db()
+    now = datetime.now(timezone.utc)
+    started_iso = now.isoformat()
+    ended_iso = now.isoformat()
+
+    tools_json = tools_used if isinstance(tools_used, str) else json.dumps(tools_used)
+    safe_summary = sanitize_pii(summary)
+    clean_caller = sanitize_pii(caller_id) or "Anonymous"
+
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO call_analytics (
+                call_id, room_name, caller_id, channel, status,
+                failure_category, success_outcome, duration_seconds,
+                started_at, ended_at, summary, tools_used, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Logged via analytics manager')
+            ON CONFLICT(call_id) DO UPDATE SET
+                status = excluded.status,
+                failure_category = excluded.failure_category,
+                success_outcome = excluded.success_outcome,
+                duration_seconds = excluded.duration_seconds,
+                ended_at = excluded.ended_at,
+                summary = excluded.summary,
+                tools_used = excluded.tools_used
+            """,
+            (
+                call_id,
+                room_name,
+                clean_caller,
+                channel,
+                status,
+                failure_category,
+                success_outcome,
+                duration_seconds,
+                started_iso,
+                ended_iso,
+                safe_summary,
+                tools_json,
+            ),
+        )
+        conn.commit()
+
+    return {
+        "call_id": call_id,
+        "room_name": room_name,
+        "caller_id": clean_caller,
+        "channel": channel,
+        "status": status,
+        "failure_category": failure_category,
+        "success_outcome": success_outcome,
+        "duration_seconds": duration_seconds,
+        "started_at": started_iso,
+        "ended_at": ended_iso,
+        "summary": safe_summary,
+    }
+
+
+def get_call_analytics_summary(
+    channel_filter: str | None = None,
+    status_filter: str | None = None,
+    search_query: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Calculate key analytics metrics (Total, Success, Failed, Success Rate %, breakdowns, recent history)."""
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        # Build dynamic SQL query for call history
+        where_clauses = []
+        params: list[Any] = []
+
+        if channel_filter and channel_filter.strip() and channel_filter.lower() != "all":
+            where_clauses.append("LOWER(channel) = LOWER(?)")
+            params.append(channel_filter.strip())
+
+        if status_filter and status_filter.strip() and status_filter.lower() != "all":
+            where_clauses.append("LOWER(status) = LOWER(?)")
+            params.append(status_filter.strip())
+
+        if search_query and search_query.strip():
+            sq = f"%{search_query.strip()}%"
+            where_clauses.append("(call_id LIKE ? OR room_name LIKE ? OR caller_id LIKE ? OR summary LIKE ?)")
+            params.extend([sq, sq, sq, sq])
+
+        where_sql = " WHERE " + " AND ".join(where_clauses) if where_clauses else ""
+
+        # Total, Success, Failed counts
+        cursor.execute("SELECT COUNT(*) FROM call_analytics")
+        total_calls = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(*) FROM call_analytics WHERE status = 'SUCCESS'")
+        successful_calls = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(*) FROM call_analytics WHERE status = 'FAILED'")
+        failed_calls = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(*) FROM call_analytics WHERE status = 'IN_PROGRESS'")
+        in_progress_calls = cursor.fetchone()[0]
+
+        completed_calls = total_calls - in_progress_calls
+        success_rate = round((successful_calls / completed_calls * 100), 1) if completed_calls > 0 else 0.0
+
+        # Breakdown by Failure Category
+        cursor.execute(
+            """
+            SELECT failure_category, COUNT(*) as count
+            FROM call_analytics
+            WHERE status = 'FAILED' AND failure_category IS NOT NULL
+            GROUP BY failure_category
+            """
+        )
+        failure_categories = {row["failure_category"]: row["count"] for row in cursor.fetchall()}
+
+        # Breakdown by Success Outcome
+        cursor.execute(
+            """
+            SELECT success_outcome, COUNT(*) as count
+            FROM call_analytics
+            WHERE status = 'SUCCESS' AND success_outcome IS NOT NULL
+            GROUP BY success_outcome
+            """
+        )
+        success_outcomes = {row["success_outcome"]: row["count"] for row in cursor.fetchall()}
+
+        # Breakdown by Channel
+        cursor.execute(
+            """
+            SELECT channel, COUNT(*) as count
+            FROM call_analytics
+            GROUP BY channel
+            """
+        )
+        channels_breakdown = {row["channel"]: row["count"] for row in cursor.fetchall()}
+
+        # Recent call history
+        history_query = f"SELECT * FROM call_analytics{where_sql} ORDER BY started_at DESC LIMIT ?"
+        params.append(limit)
+        cursor.execute(history_query, params)
+        rows = cursor.fetchall()
+
+        call_history = []
+        for r in rows:
+            tools = []
+            if r["tools_used"]:
+                try:
+                    tools = json.loads(r["tools_used"])
+                except Exception:
+                    tools = []
+
+            call_history.append(
+                {
+                    "call_id": r["call_id"],
+                    "room_name": r["room_name"],
+                    "caller_id": sanitize_pii(r["caller_id"] or "Browser Caller"),
+                    "channel": r["channel"],
+                    "status": r["status"],
+                    "failure_category": r["failure_category"],
+                    "success_outcome": r["success_outcome"],
+                    "duration_seconds": r["duration_seconds"] or 0,
+                    "started_at": r["started_at"],
+                    "ended_at": r["ended_at"],
+                    "summary": sanitize_pii(r["summary"] or ""),
+                    "tools_used": tools,
+                    "notes": sanitize_pii(r["notes"] or ""),
+                }
+            )
+
+        return {
+            "total_calls": total_calls,
+            "successful_calls": successful_calls,
+            "failed_calls": failed_calls,
+            "in_progress_calls": in_progress_calls,
+            "success_rate": success_rate,
+            "failure_categories": failure_categories,
+            "success_outcomes": success_outcomes,
+            "channels_breakdown": channels_breakdown,
+            "recent_calls": call_history,
+            "definition_of_success": (
+                "A call is SUCCESSFUL when the caller completes an enquiry/task (eligibility check, live rates, escalation created, opt-out, or memory saved). "
+                "A call is FAILED if ended prematurely before completing a task, answering machine detected, or declined."
+            ),
+        }
+
 

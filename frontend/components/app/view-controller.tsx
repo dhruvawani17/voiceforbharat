@@ -11,7 +11,8 @@ import { MicPermissionModal } from '@/components/app/mic-permission-modal';
 import type { AgentDisplayState } from '@/components/app/agent-state-badge';
 import { HumanHelpCard } from '@/components/app/human-help-card';
 import { EscalationsDashboard } from '@/components/app/escalations-dashboard';
-import { Phone, ShieldAlert } from 'lucide-react';
+import { AnalyticsDashboard } from '@/components/app/analytics-dashboard';
+import { Phone, ShieldAlert, BarChart3 } from 'lucide-react';
 
 const MotionWelcomeView = motion.create(WelcomeView);
 const MotionSessionView = motion.create(AgentSessionView_01);
@@ -48,7 +49,7 @@ export function ViewController({ appConfig }: ViewControllerProps) {
 
   const [micErrorModalOpen, setMicErrorModalOpen] = useState(false);
   const [micErrorMessage, setMicErrorMessage] = useState('');
-  const [activeTab, setActiveTab] = useState<'agent' | 'dashboard'>('agent');
+  const [activeTab, setActiveTab] = useState<'agent' | 'escalations' | 'analytics'>('agent');
 
   useEffect(() => {
     if (isConnected) {
@@ -99,60 +100,106 @@ export function ViewController({ appConfig }: ViewControllerProps) {
   }
 
   return (
-    <>
-      {/* Top Header Mode Toggle */}
+    <div className="w-full min-h-screen flex flex-col items-center bg-background text-foreground">
+      {/* Top Header Mode Navigation Bar */}
       {!isConnected && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 bg-background/80 backdrop-blur-md p-1.5 rounded-full border border-border shadow-lg">
-          <button
-            onClick={() => setActiveTab('agent')}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
-              activeTab === 'agent'
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Phone className="h-3.5 w-3.5" />
-            Voice Assistant
-          </button>
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold transition ${
-              activeTab === 'dashboard'
-                ? 'bg-amber-500 text-white shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            Human Help Center (Day 7)
-          </button>
-        </div>
+        <header className="w-full sticky top-0 z-50 bg-zinc-950/90 backdrop-blur-xl border-b border-zinc-800/80 px-4 md:px-8 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xl pointer-events-auto">
+          {/* Left Brand Identifier */}
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-500/20 font-bold text-base">
+              FS
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-sm tracking-tight text-white">FinSaathi AI</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  Financial Services
+                </span>
+              </div>
+              <span className="text-[11px] text-zinc-400 font-medium hidden sm:inline">Bharat Finance Solutions • Murf Falcon TTS</span>
+            </div>
+          </div>
+
+          {/* Right Mode Toggle Navigation */}
+          <div className="flex items-center gap-1.5 bg-zinc-900/90 p-1.5 rounded-full border border-zinc-800 shadow-inner">
+            <button
+              onClick={() => setActiveTab('agent')}
+              className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer pointer-events-auto ${
+                activeTab === 'agent'
+                  ? 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/30 scale-105'
+                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+              }`}
+            >
+              <Phone className="h-3.5 w-3.5" />
+              Voice Assistant
+            </button>
+
+            <button
+              onClick={() => setActiveTab('analytics')}
+              className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer pointer-events-auto ${
+                activeTab === 'analytics'
+                  ? 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/30 scale-105'
+                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Call Analytics (Day 8)
+            </button>
+
+            <button
+              onClick={() => setActiveTab('escalations')}
+              className={`flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer pointer-events-auto ${
+                activeTab === 'escalations'
+                  ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/30 scale-105'
+                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+              }`}
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              Human Help (Day 7)
+            </button>
+          </div>
+        </header>
       )}
 
-      <AnimatePresence mode="wait">
-        {/* Supervisor Escalations Dashboard View */}
-        {!isConnected && activeTab === 'dashboard' && (
-          <motion.div
-            key="dashboard-view"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 10 }}
-            className="w-full pt-16 pb-8"
-          >
-            <EscalationsDashboard />
-          </motion.div>
-        )}
+      <div className="w-full flex-1 flex flex-col items-center justify-center py-6 px-4 relative z-10">
+        <AnimatePresence mode="wait">
+          {/* Call Analytics Dashboard View */}
+          {!isConnected && activeTab === 'analytics' && (
+            <motion.div
+              key="analytics-view"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="w-full max-w-7xl"
+            >
+              <AnalyticsDashboard />
+            </motion.div>
+          )}
 
-        {/* Welcome & Call Ended View */}
-        {!isConnected && activeTab === 'agent' && (
-          <MotionWelcomeView
-            key="welcome"
-            {...VIEW_MOTION_PROPS}
-            startButtonText={appConfig.startButtonText}
-            onStartCall={handleStartCall}
-            displayState={displayState}
-            onMicError={handleMicError}
-          />
-        )}
+          {/* Supervisor Escalations Dashboard View */}
+          {!isConnected && activeTab === 'escalations' && (
+            <motion.div
+              key="escalations-view"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="w-full max-w-6xl"
+            >
+              <EscalationsDashboard />
+            </motion.div>
+          )}
+
+          {/* Welcome & Call Ended View */}
+          {!isConnected && activeTab === 'agent' && (
+            <MotionWelcomeView
+              key="welcome"
+              {...VIEW_MOTION_PROPS}
+              startButtonText={appConfig.startButtonText}
+              onStartCall={handleStartCall}
+              displayState={displayState}
+              onMicError={handleMicError}
+            />
+          )}
 
         {/* Active Session view */}
         {isConnected && (
@@ -184,6 +231,7 @@ export function ViewController({ appConfig }: ViewControllerProps) {
           </>
         )}
       </AnimatePresence>
+      </div>
 
       {/* Microphone Permission Modal */}
       <MicPermissionModal
@@ -195,7 +243,6 @@ export function ViewController({ appConfig }: ViewControllerProps) {
         }}
         errorMessage={micErrorMessage}
       />
-    </>
+    </div>
   );
-
 }
