@@ -23,11 +23,11 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 try:
     from database import delete_user_info, get_user_info, init_db, record_call_end, record_call_start, record_call_tool_used, save_user_info
-    from prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
+    from prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SCHEME_SPECIALIST_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
     from tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 except ImportError:
     from src.database import delete_user_info, get_user_info, init_db, record_call_end, record_call_start, record_call_tool_used, save_user_info
-    from src.prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
+    from src.prompt import INITIAL_GREETING, OUTBOUND_INITIAL_GREETING, OUTBOUND_SYSTEM_PROMPT, SCHEME_SPECIALIST_SYSTEM_PROMPT, SYSTEM_PROMPT, get_outbound_greeting
     from src.tools import check_government_scheme, create_human_help_request, fetch_live_financial_rates, record_caller_opt_out
 
 logger = logging.getLogger("agent")
@@ -251,8 +251,219 @@ class Assistant(Agent):
 
         return json.dumps(res, ensure_ascii=False)
 
+    def _get_room(self) -> rtc.Room | None:
+        """Helper to get active LiveKit room instance."""
+        return self.room or (self.ctx.room if self.ctx else None)
+
+    @llm.function_tool(
+        description="Transfer the conversation to Yojana Saathi, our dedicated Government Scheme Specialist agent, whenever the caller asks specific or detailed questions about government schemes (PM Mudra loan, PM Kisan, APY, Sukanya Samriddhi, SCSS, eligibility calculations, or document checklists)."
+    )
+    async def transfer_to_scheme_specialist(
+        self, reason: str = "Caller requested government scheme details"
+    ) -> str:
+        """Hand off caller to SchemeSpecialistAgent (Yojana Saathi)."""
+        record_call_tool_used(self.call_id, "transfer_to_scheme_specialist", "HANDOFF_TO_SCHEME_SPECIALIST")
+        logger.info(f"Handing off conversation to SchemeSpecialistAgent. Reason: '{reason}'")
+
+        room = self._get_room()
+        if room and room.local_participant:
+            try:
+                payload_json = json.dumps({
+                    "type": "AGENT_HANDOFF",
+                    "data": {
+                        "active_agent": "Yojana Saathi",
+                        "role": "Government Scheme Specialist",
+                        "handover_reason": reason or "User requested government scheme guidance",
+                        "timestamp": "Now"
+                    }
+                })
+                await room.local_participant.publish_data(payload_json, topic="domain_data")
+                logger.info("Broadcasted AGENT_HANDOFF UI payload to LiveKit room.")
+            except Exception as e:
+                logger.warning(f"Could not publish handoff UI data packet: {e}")
+
+
+        specialist = SchemeSpecialistAgent(room=self.room, ctx=self.ctx, call_id=self.call_id)
+        try:
+            if self.session:
+                self.session.update_agent(specialist)
+        except Exception:
+            logger.debug("No active session activity context to update in test environment.")
+
+        return json.dumps({
+
+            "status": "handed_off",
+            "specialist_name": "Yojana Saathi",
+            "role": "Government Scheme Specialist",
+            "message": "Handed off conversation to Government Scheme Specialist Yojana Saathi."
+        }, ensure_ascii=False)
+
+
+class SchemeSpecialistAgent(Agent):
+    """Specialist agent focused exclusively on Government Financial Schemes (Yojana Saathi)."""
+
+    def __init__(
+        self,
+        room: rtc.Room | None = None,
+        instructions: str = SCHEME_SPECIALIST_SYSTEM_PROMPT,
+        ctx: JobContext | None = None,
+        call_id: str = "",
+    ) -> None:
+        self.room = room
+        self.ctx = ctx
+        self.call_id = call_id
+        super().__init__(instructions=instructions)
+
+    def _get_room(self) -> rtc.Room | None:
+        """Helper to get active LiveKit room instance."""
+        return self.room or (self.ctx.room if self.ctx else None)
+
+    async def on_enter(self) -> None:
+        """Invoked automatically when session transfers to SchemeSpecialistAgent."""
+        logger.info("SchemeSpecialistAgent (Yojana Saathi) entered active session.")
+        room = self._get_room()
+        if room and room.local_participant:
+            try:
+                payload_json = json.dumps({
+                    "type": "AGENT_HANDOFF",
+                    "data": {
+                        "active_agent": "Yojana Saathi",
+                        "role": "Government Scheme Specialist",
+                        "handover_reason": "Specialist agent active and ready",
+                        "timestamp": "Now"
+                    }
+                })
+                await room.local_participant.publish_data(payload_json, topic="domain_data")
+            except Exception as e:
+                logger.warning(f"Could not publish handoff UI packet on_enter: {e}")
+
+    @llm.function_tool(
+        description="Check caller eligibility, loan amounts, and document checklist for Indian Government financial schemes (PM Mudra Loan, PM Kisan, Atal Pension Yojana, Sukanya Samriddhi, SCSS)."
+    )
+    async def check_scheme_eligibility(
+        self,
+        scheme_name: str,
+        user_name_or_id: str = "",
+        age: int = 0,
+        occupation: str = "",
+        income: float = 0.0,
+        district: str = "",
+    ) -> str:
+        """Check government scheme eligibility with optional memory tool chaining."""
+        record_call_tool_used(self.call_id, "check_scheme_eligibility", "SCHEME_CHECK_COMPLETED")
+        logger.info(f"[Specialist] check_scheme_eligibility for '{scheme_name}' (user={user_name_or_id})")
+        res = check_government_scheme(
+            scheme_name=scheme_name,
+            user_name_or_id=user_name_or_id,
+            age=age,
+            occupation=occupation,
+            income=income,
+            district=district,
+        )
+
+        room = self._get_room()
+        if room and room.local_participant:
+            try:
+                payload_json = json.dumps({"type": "SCHEME_ELIGIBILITY", "data": res.get("ui_payload", {})})
+                await room.local_participant.publish_data(payload_json, topic="domain_data")
+                logger.info("Broadcasted scheme eligibility UI payload from specialist.")
+            except Exception as e:
+                logger.warning(f"Could not publish UI data packet: {e}")
+
+        return json.dumps(res, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Transfer conversation back to FinSaathi Main Advisor when caller asks general banking questions, commercial FD rates, or general inquiries not related to government schemes."
+    )
+    async def transfer_to_main_agent(
+        self, reason: str = "User asked for general banking rates"
+    ) -> str:
+        """Hand back caller to Assistant (FinSaathi Main Advisor)."""
+        record_call_tool_used(self.call_id, "transfer_to_main_agent", "HANDOFF_TO_MAIN_AGENT")
+        logger.info(f"Handing back conversation to Assistant. Reason: '{reason}'")
+
+        room = self._get_room()
+        if room and room.local_participant:
+            try:
+                payload_json = json.dumps({
+                    "type": "AGENT_HANDOFF",
+                    "data": {
+                        "active_agent": "FinSaathi Main Advisor",
+                        "role": "Main Financial Assistant",
+                        "handover_reason": reason or "Returned to main advisor for general financial queries",
+                        "timestamp": "Now"
+                    }
+                })
+                await room.local_participant.publish_data(payload_json, topic="domain_data")
+            except Exception as e:
+                logger.warning(f"Could not publish return handoff UI data packet: {e}")
+
+
+        main_agent = Assistant(room=self.room, instructions=SYSTEM_PROMPT, ctx=self.ctx, call_id=self.call_id)
+        try:
+            if self.session:
+                self.session.update_agent(main_agent)
+        except Exception:
+            logger.debug("No active session activity context to update in test environment.")
+
+        return json.dumps({
+
+            "status": "handed_off",
+            "specialist_name": "FinSaathi Main Advisor",
+            "role": "Main Financial Assistant",
+            "message": "Returned session to FinSaathi Main Advisor."
+        }, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Look up a caller's saved record and past interaction facts from database."
+    )
+    async def get_caller_info(self, name_or_id: str) -> str:
+        """Look up saved user record from SQLite database."""
+        record_call_tool_used(self.call_id, "get_caller_info", "MEMORY_ACCESSED")
+        record = get_user_info(name_or_id)
+        if record:
+            return json.dumps(record, ensure_ascii=False)
+        return json.dumps({"found": False, "message": f"No saved memory found for {name_or_id}"}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="Save caller scheme preferences and profile facts to database ONLY AFTER explicit user consent."
+    )
+    async def save_caller_info(
+        self,
+        name: str,
+        language_preference: str = "hi",
+        schemes_checked: str = "",
+        eligibility_answers: str = "",
+        user_id: str = "",
+    ) -> str:
+        """Save or update caller information in SQLite database after consent."""
+        record_call_tool_used(self.call_id, "save_caller_info", "MEMORY_SAVED")
+        facts: dict[str, Any] = {}
+        if schemes_checked:
+            facts["schemes_checked"] = schemes_checked
+        if eligibility_answers:
+            facts["eligibility_answers"] = eligibility_answers
+
+        res = save_user_info(
+            name=name,
+            language_preference=language_preference,
+            facts=facts,
+            user_id=user_id,
+        )
+        return json.dumps({"success": True, "saved_record": res}, ensure_ascii=False)
+
+    @llm.function_tool(
+        description="End call ONLY once government scheme consultation is finished."
+    )
+    async def end_call(self) -> str:
+        """Gracefully terminate call after goodbye."""
+        record_call_tool_used(self.call_id, "end_call", "SPECIALIST_ENQUIRY_COMPLETED")
+        logger.info("Ending call per specialist conversation completion.")
+        return json.dumps({"status": "call_ended"}, ensure_ascii=False)
+
 
 server = AgentServer()
+
 
 
 def prewarm(proc: JobProcess):

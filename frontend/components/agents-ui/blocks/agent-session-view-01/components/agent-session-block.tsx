@@ -14,6 +14,10 @@ import { TileLayout } from './tile-view';
 
 import { AgentStateBadge, type AgentDisplayState } from '@/components/app/agent-state-badge';
 import { LiveRateCard } from '@/components/app/live-rate-card';
+import { AgentHandoffCard } from '@/components/app/agent-handoff-card';
+import { ActiveSpeakerHud, type ActiveAgentInfo } from '@/components/app/active-speaker-hud';
+import { RoomEvent } from 'livekit-client';
+
 
 const MotionMessage = motion.create(Shimmer);
 
@@ -184,6 +188,46 @@ export function AgentSessionView_01({
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const { state: agentState } = useAgent();
 
+  const [activeAgent, setActiveAgent] = useState<ActiveAgentInfo>({
+    name: 'FinSaathi Main Advisor',
+    role: 'Main Financial Assistant',
+    isSpecialist: false,
+  });
+
+  useEffect(() => {
+    if (!session?.room) return;
+    const room = session.room;
+
+    const handleDataReceived = (payload: Uint8Array) => {
+      try {
+        const text = new TextDecoder().decode(payload);
+        const json = JSON.parse(text);
+        if (json && json.type === 'AGENT_HANDOFF' && json.data) {
+          const isSpec =
+            json.data.active_agent.includes('Yojana Saathi') ||
+            json.data.role.includes('Specialist');
+          setActiveAgent({
+            name: json.data.active_agent,
+            role: json.data.role,
+            isSpecialist: isSpec,
+            reason: json.data.handover_reason,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to parse agent handoff packet:', err);
+      }
+    };
+
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [session?.room]);
+
+  const dynamicVisualizerColor = activeAgent.isSpecialist
+    ? '#a855f7'
+    : audioVisualizerColor || '#10b981';
+
   const controls: AgentControlBarControls = {
     leave: true,
     microphone: true,
@@ -216,11 +260,14 @@ export function AgentSessionView_01({
     >
       <Fade top className="absolute inset-x-4 top-0 z-10 h-40" />
 
-      {/* 5-State Active Speaker & Agent Status Banner */}
-      <div className="absolute top-16 md:top-20 inset-x-0 z-30 flex justify-center pointer-events-none px-4">
-        <AgentStateBadge state={currentDisplayState} className="pointer-events-auto" />
+      {/* Prominent Active Speaker & Specialist Agent HUD */}
+      <div className="absolute top-4 md:top-6 inset-x-0 z-40 flex justify-center pointer-events-none px-4">
+        <ActiveSpeakerHud activeAgent={activeAgent} agentState={agentState} />
       </div>
+
       <LiveRateCard />
+      <AgentHandoffCard />
+
       {/* transcript */}
 
       <div className="absolute top-0 bottom-[135px] flex w-full flex-col md:bottom-[170px]">
@@ -243,7 +290,7 @@ export function AgentSessionView_01({
       <TileLayout
         chatOpen={chatOpen}
         audioVisualizerType={audioVisualizerType}
-        audioVisualizerColor={audioVisualizerColor}
+        audioVisualizerColor={dynamicVisualizerColor as `#${string}`}
         audioVisualizerColorShift={audioVisualizerColorShift}
         audioVisualizerBarCount={audioVisualizerBarCount}
         audioVisualizerRadialBarCount={audioVisualizerRadialBarCount}

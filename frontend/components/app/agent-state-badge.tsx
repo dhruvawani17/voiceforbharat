@@ -1,9 +1,12 @@
 'use client';
 
-import React from 'react';
-import { Waveform, Ear, SpeakerHigh, PhoneX, Play, Spinner, ShieldCheck } from '@phosphor-icons/react';
+import React, { useEffect, useState } from 'react';
+import { Waveform, Ear, SpeakerHigh, PhoneX, Play, Spinner, ShieldCheck, Sparkle, UserCheck } from '@phosphor-icons/react';
+
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/shadcn/utils';
+import { useRoomContext } from '@livekit/components-react';
+import { RoomEvent } from 'livekit-client';
 
 export type AgentDisplayState = 'ready' | 'connecting' | 'listening' | 'speaking' | 'call_ended';
 
@@ -20,6 +23,51 @@ export function AgentStateBadge({
   onRestartCall,
   className,
 }: AgentStateBadgeProps) {
+  let room: any = null;
+  try {
+    room = useRoomContext();
+  } catch (e) {
+    // room context may not be available outside call session
+  }
+
+  const [activeAgent, setActiveAgent] = useState<{
+    name: string;
+    role: string;
+    isSpecialist: boolean;
+  }>({
+    name: 'FinSaathi Main Advisor',
+    role: 'Main Financial Assistant',
+    isSpecialist: false,
+  });
+
+  useEffect(() => {
+    if (!room) return;
+
+    const handleDataReceived = (payload: Uint8Array) => {
+      try {
+        const text = new TextDecoder().decode(payload);
+        const json = JSON.parse(text);
+        if (json && json.type === 'AGENT_HANDOFF' && json.data) {
+          const isSpec =
+            json.data.active_agent.includes('Yojana Saathi') ||
+            json.data.role.includes('Specialist');
+          setActiveAgent({
+            name: json.data.active_agent,
+            role: json.data.role,
+            isSpecialist: isSpec,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to parse agent handoff packet in state badge:', err);
+      }
+    };
+
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [room]);
+
   const getBadgeContent = () => {
     switch (state) {
       case 'ready':
@@ -40,19 +88,38 @@ export function AgentStateBadge({
         };
       case 'listening':
         return {
-          label: 'Listening to you',
-          subtitle: 'FinSaathi is listening. Speak clearly into your mic',
-          badgeClass: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20 ring-2 ring-blue-500/30',
-          dotClass: 'bg-blue-500 animate-pulse',
-          icon: <Ear size={18} className="animate-pulse text-blue-500" />,
+          label: activeAgent.isSpecialist
+            ? `Listening to you (${activeAgent.name})`
+            : `Listening to you (${activeAgent.name})`,
+          subtitle: activeAgent.isSpecialist
+            ? 'Yojana Saathi (Government Scheme Specialist) is listening'
+            : 'FinSaathi Main Advisor is listening. Speak clearly into your mic',
+          badgeClass: activeAgent.isSpecialist
+            ? 'bg-purple-500/15 text-purple-300 border-purple-500/40 ring-2 ring-purple-500/30'
+            : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20 ring-2 ring-blue-500/30',
+          dotClass: activeAgent.isSpecialist ? 'bg-purple-400 animate-pulse' : 'bg-blue-500 animate-pulse',
+          icon: activeAgent.isSpecialist ? (
+            <UserCheck size={18} className="animate-pulse text-purple-400" />
+          ) : (
+            <Ear size={18} className="animate-pulse text-blue-500" />
+          ),
         };
       case 'speaking':
         return {
-          label: 'FinSaathi is speaking',
-          subtitle: 'Agent is speaking to answer your question',
-          badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40 ring-2 ring-emerald-500/40',
-          dotClass: 'bg-emerald-400 animate-ping',
-          icon: <SpeakerHigh size={18} className="animate-bounce text-emerald-500" />,
+          label: `${activeAgent.name} is speaking`,
+          subtitle: activeAgent.isSpecialist
+            ? 'Yojana Saathi Specialist is answering your scheme question'
+            : 'FinSaathi Main Advisor is speaking to answer your query',
+          badgeClass: activeAgent.isSpecialist
+            ? 'bg-purple-500/20 text-purple-200 border-purple-500/50 ring-2 ring-purple-500/50'
+            : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/40 ring-2 ring-emerald-500/40',
+          dotClass: activeAgent.isSpecialist ? 'bg-purple-400 animate-ping' : 'bg-emerald-400 animate-ping',
+          icon: activeAgent.isSpecialist ? (
+            <Sparkle size={18} className="animate-bounce text-purple-400" />
+          ) : (
+            <SpeakerHigh size={18} className="animate-bounce text-emerald-500" />
+          ),
+
         };
       case 'call_ended':
         return {
@@ -88,22 +155,38 @@ export function AgentStateBadge({
 
       {/* Speaker visualizer animation bar indicator */}
       {state === 'listening' && (
-        <div className="flex items-center gap-1 h-4 px-3 py-1 bg-blue-500/10 rounded-full border border-blue-500/20">
-          <span className="text-[10px] font-mono text-blue-500 font-semibold mr-1">YOU:</span>
-          <span className="w-1 h-3 bg-blue-500 rounded-full animate-bounce [animation-delay:0ms]" />
-          <span className="w-1 h-4 bg-blue-500 rounded-full animate-bounce [animation-delay:150ms]" />
-          <span className="w-1 h-2 bg-blue-500 rounded-full animate-bounce [animation-delay:300ms]" />
-          <span className="w-1 h-4 bg-blue-500 rounded-full animate-bounce [animation-delay:450ms]" />
+        <div
+          className={cn(
+            'flex items-center gap-1 h-4 px-3 py-1 rounded-full border',
+            activeAgent.isSpecialist
+              ? 'bg-purple-500/10 border-purple-500/20 text-purple-400'
+              : 'bg-blue-500/10 border-blue-500/20 text-blue-500'
+          )}
+        >
+          <span className="text-[10px] font-mono font-semibold mr-1">YOU:</span>
+          <span className="w-1 h-3 bg-current rounded-full animate-bounce [animation-delay:0ms]" />
+          <span className="w-1 h-4 bg-current rounded-full animate-bounce [animation-delay:150ms]" />
+          <span className="w-1 h-2 bg-current rounded-full animate-bounce [animation-delay:300ms]" />
+          <span className="w-1 h-4 bg-current rounded-full animate-bounce [animation-delay:450ms]" />
         </div>
       )}
 
       {state === 'speaking' && (
-        <div className="flex items-center gap-1 h-4 px-3 py-1 bg-emerald-500/10 rounded-full border border-emerald-500/20">
-          <span className="text-[10px] font-mono text-emerald-500 font-semibold mr-1">FINSAATHI:</span>
-          <span className="w-1 h-4 bg-emerald-500 rounded-full animate-bounce [animation-delay:100ms]" />
-          <span className="w-1 h-2 bg-emerald-500 rounded-full animate-bounce [animation-delay:250ms]" />
-          <span className="w-1 h-4 bg-emerald-500 rounded-full animate-bounce [animation-delay:400ms]" />
-          <span className="w-1 h-3 bg-emerald-500 rounded-full animate-bounce [animation-delay:550ms]" />
+        <div
+          className={cn(
+            'flex items-center gap-1 h-4 px-3 py-1 rounded-full border',
+            activeAgent.isSpecialist
+              ? 'bg-purple-500/10 border-purple-500/20 text-purple-400'
+              : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
+          )}
+        >
+          <span className="text-[10px] font-mono font-semibold mr-1 uppercase">
+            {activeAgent.isSpecialist ? 'YOJANA SAATHI:' : 'FINSAATHI:'}
+          </span>
+          <span className="w-1 h-4 bg-current rounded-full animate-bounce [animation-delay:100ms]" />
+          <span className="w-1 h-2 bg-current rounded-full animate-bounce [animation-delay:250ms]" />
+          <span className="w-1 h-4 bg-current rounded-full animate-bounce [animation-delay:400ms]" />
+          <span className="w-1 h-3 bg-current rounded-full animate-bounce [animation-delay:550ms]" />
         </div>
       )}
 

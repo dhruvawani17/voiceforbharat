@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRoomContext } from '@livekit/components-react';
 import { RoomEvent } from 'livekit-client';
 import { motion, AnimatePresence } from 'motion/react';
-import { Activity, ShieldCheck, WifiOff, X, TrendingUp, Landmark, Award } from 'lucide-react';
+import { ShieldCheck, WifiOff, X, TrendingUp, Award, Users, Sparkles } from 'lucide-react';
 
 export function LiveRateCard() {
   const room = useRoomContext();
@@ -19,7 +19,12 @@ export function LiveRateCard() {
       try {
         const text = new TextDecoder().decode(payload);
         const json = JSON.parse(text);
-        if (json && (json.type === 'FINANCIAL_RATES' || json.type === 'SCHEME_ELIGIBILITY')) {
+        if (
+          json &&
+          (json.type === 'FINANCIAL_RATES' ||
+            json.type === 'SCHEME_ELIGIBILITY' ||
+            json.type === 'AGENT_HANDOFF')
+        ) {
           setData(json.data);
           setType(json.type);
           setIsOpen(true);
@@ -39,6 +44,7 @@ export function LiveRateCard() {
 
   const isLive = data.status === 'LIVE';
   const isEligible = data.status === 'ELIGIBLE';
+  const isHandoff = type === 'AGENT_HANDOFF';
 
   return (
     <AnimatePresence>
@@ -47,21 +53,49 @@ export function LiveRateCard() {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -20, scale: 0.95 }}
         transition={{ duration: 0.3, ease: 'easeOut' }}
-        className="fixed top-24 right-4 z-50 w-80 md:w-96 rounded-2xl border border-white/20 bg-background/80 p-4 shadow-2xl backdrop-blur-xl dark:border-white/10 dark:bg-zinc-900/90"
+        className={`fixed top-24 right-4 z-50 w-80 md:w-96 rounded-2xl border p-4 shadow-2xl backdrop-blur-xl ${
+          isHandoff
+            ? 'border-purple-500/30 bg-purple-950/85 text-purple-100 dark:border-purple-500/40 dark:bg-purple-950/90 shadow-purple-500/20'
+            : 'border-white/20 bg-background/80 dark:border-white/10 dark:bg-zinc-900/90'
+        }`}
       >
         {/* Card Header */}
         <div className="flex items-center justify-between border-b border-border/50 pb-3">
           <div className="flex items-center gap-2">
-            <div className="rounded-lg bg-emerald-500/10 p-2 text-emerald-500 dark:bg-emerald-400/10">
-              {type === 'SCHEME_ELIGIBILITY' ? <Award className="h-5 w-5" /> : <TrendingUp className="h-5 w-5" />}
+            <div
+              className={`rounded-lg p-2 ${
+                isHandoff
+                  ? 'bg-purple-500/20 text-purple-300'
+                  : type === 'SCHEME_ELIGIBILITY'
+                  ? 'bg-emerald-500/10 text-emerald-500 dark:bg-emerald-400/10'
+                  : 'bg-emerald-500/10 text-emerald-500'
+              }`}
+            >
+              {isHandoff ? (
+                <Users className="h-5 w-5 animate-pulse" />
+              ) : type === 'SCHEME_ELIGIBILITY' ? (
+                <Award className="h-5 w-5" />
+              ) : (
+                <TrendingUp className="h-5 w-5" />
+              )}
             </div>
             <div>
-              <h4 className="text-sm font-semibold text-foreground">{data.title || 'Financial Live Rates'}</h4>
-              <p className="text-[11px] text-muted-foreground">As of {data.timestamp || 'Today'}</p>
+              <h4 className="text-sm font-bold text-foreground">
+                {isHandoff ? data.active_agent : data.title || 'Financial Live Rates'}
+              </h4>
+              <p className="text-[11px] text-muted-foreground">
+                {isHandoff ? data.role : `As of ${data.timestamp || 'Today'}`}
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {isHandoff && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2.5 py-0.5 text-xs font-bold text-purple-300 uppercase tracking-wider">
+                <Sparkles className="h-3 w-3" />
+                Handoff
+              </span>
+            )}
             {isLive && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -74,7 +108,7 @@ export function LiveRateCard() {
                 Eligible
               </span>
             )}
-            {!isLive && !isEligible && (
+            {!isHandoff && !isLive && !isEligible && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400">
                 <WifiOff className="h-3 w-3" />
                 Baseline Cached
@@ -89,6 +123,20 @@ export function LiveRateCard() {
             </button>
           </div>
         </div>
+
+        {/* Agent Handoff Body */}
+        {isHandoff && (
+          <div className="mt-3 space-y-2 text-xs">
+            <div className="rounded-xl bg-purple-500/10 border border-purple-500/20 p-3 text-purple-200">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-purple-300/80 font-bold block mb-1">
+                Handover Reason:
+              </span>
+              <p className="text-xs text-purple-100 font-medium italic">
+                &ldquo;{data.handover_reason || 'Specialist query routed'}&rdquo;
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Financial Rates Body */}
         {type === 'FINANCIAL_RATES' && (
