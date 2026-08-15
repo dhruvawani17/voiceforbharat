@@ -55,6 +55,13 @@ FinSaathi features live internet financial tools designed for Bharat financial s
 
 ---
 
+## 🏆 Day 10 — Share Your Voice Agent Journey (#VoiceForBharat)
+
+- **Comprehensive Blog Post:** Available in [`BLOG_POST.md`](file:///Users/dhruvawani17/Documents/10-days/murf-livekit-starter/BLOG_POST.md) covering problem background, Murf Falcon TTS integration, system architecture, feature deep dive, challenges faced & solved, setup instructions, and future roadmap.
+- **LinkedIn Submission Post:** Ready-to-copy LinkedIn announcement draft available in [`LINKEDIN_POST.md`](file:///Users/dhruvawani17/Documents/10-days/murf-livekit-starter/LINKEDIN_POST.md).
+
+---
+
 ## Quickstart
 
 ### Prerequisites
